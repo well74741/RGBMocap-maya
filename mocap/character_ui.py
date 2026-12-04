@@ -8,6 +8,8 @@ from .paths import ROOT,HOME
 from .storage import atomic_json
 from .character_data import CharacterLoader
 
+TEXTURES_LOADING = '正在加载角色的原始纹理…'
+
 class CharacterWorkspace:
     def init_characters(self):
         self.character_root=None;self.characters=[];self.character_assets={};self.character_process=None
@@ -18,8 +20,8 @@ class CharacterWorkspace:
         self.character_loader.ready.connect(self.character_ready)
         self.character_loader.evicted.connect(lambda key:self.character_assets.pop(key,None))
         self.character_loader.changed.connect(self.motion_view.update)
-        self.character_loader.failed.connect(lambda key,msg:self.status.setText('Character preview: '+msg))
-        self.character_loader.preparing.connect(lambda msg:self.status.setText(msg) if self.character_process is None else None)
+        self.character_loader.failed.connect(lambda key,msg:self.status.setText('角色预览：'+msg))
+        self.character_loader.preparing.connect(self.character_preparing)
         self.character_loader.start()
         self.character_timer=QTimer(self);self.character_timer.setInterval(500)
         self.character_timer.timeout.connect(self.character_progress)
@@ -40,11 +42,11 @@ class CharacterWorkspace:
             p=root/'characters/index.json'
             try:
                 data=json.loads(p.read_text(encoding='utf8'))
-                if not isinstance(data,list):raise ValueError('Invalid character list.')
-                if len(data)>8:raise ValueError('Too many imported characters (maximum 8).')
+                if not isinstance(data,list):raise ValueError('角色列表无效。')
+                if len(data)>8:raise ValueError('导入的角色过多，最多支持 8 个。')
                 for c in data:
                     if not isinstance(c,dict) or not all(isinstance(c.get(k),str) for k in ('id','name','kind','asset')):
-                        raise ValueError('Invalid character list entry.')
+                        raise ValueError('角色列表中有无效条目。')
                     self.character_path(c['asset'])
                     if c.get('animation'):
                         self.character_path(c['animation'])
@@ -54,10 +56,10 @@ class CharacterWorkspace:
                 pass
             except (ValueError,OSError,KeyError,TypeError) as exc:
                 self._character_index_unreadable=True
-                self.status.setText('Cannot load characters: '+str(exc))
+                self.status.setText('无法加载角色：'+str(exc))
             for c in self.characters:self.request_character(c)
             if pending and len(pending)+len(self.characters)>8:
-                self.status.setText('Imported session characters were kept separately: the project would exceed 8 characters.')
+                self.status.setText('合并后会超过项目的 8 个角色上限，本次会话导入的角色已单独保留。')
                 pending=[]
             if pending:
                 folder='import-'+uuid.uuid4().hex
@@ -68,7 +70,7 @@ class CharacterWorkspace:
 
     def character_path(self,relative):
         base=(self.character_root/'characters').resolve();p=(base/relative).resolve()
-        if not p.is_relative_to(base):raise ValueError('Invalid character project path')
+        if not p.is_relative_to(base):raise ValueError('角色路径不在项目的角色目录内。')
         return p
 
     def save_characters(self, characters):
@@ -86,10 +88,10 @@ class CharacterWorkspace:
                 except OSError:
                     if created:backup.unlink(missing_ok=True)
                     raise
-                self.log.append('Unreadable character index backed up to '+str(backup))
+                self.log.append('无法读取的角色索引已备份至：'+str(backup))
             atomic_json(path,characters)
         except OSError as exc:
-            message='Cannot save characters: '+str(exc)
+            message='无法保存角色：'+str(exc)
             self.status.setText(message);self.log.append(message)
             return False
         self._character_index_unreadable=False
@@ -104,7 +106,7 @@ class CharacterWorkspace:
     def export_character(self,c):
         if not c.get('takes') or self.busy:return
         if c.get('needs_retarget'):
-            self.status.setText('Character motion is out of date. Apply Correction or retarget it again.');return
+            self.status.setText('角色动作已过期。请点击「应用校正」或重新进行动作重定向。');return
         from .person_names import export_stem
         from .character_export_dialog import CharacterExportDialog
         dialog=CharacterExportDialog(c['kind'],self)
@@ -113,17 +115,17 @@ class CharacterWorkspace:
         extension=options['format'];label=extension.upper()
         stem=export_stem(c['name']);takes=c['takes']
         if len(takes)==1:
-            name,_=QFileDialog.getSaveFileName(self,'Export Character',stem+'.'+extension,f'{label} (*.{extension})')
+            name,_=QFileDialog.getSaveFileName(self,'导出角色',stem+'.'+extension,f'{label} (*.{extension})')
             if not name:return
             if Path(name).suffix.lower()!='.'+extension:
                 name+='.'+extension
-                if Path(name).exists() and QMessageBox.question(self,'Export Character','Replace the existing file?')!=QMessageBox.Yes:return
+                if Path(name).exists() and QMessageBox.question(self,'导出角色','要替换已有文件吗？')!=QMessageBox.Yes:return
             files=[name]
         else:
-            name=QFileDialog.getExistingDirectory(self,'Export Character Takes')
+            name=QFileDialog.getExistingDirectory(self,'导出角色动作片段')
             if not name:return
             files=[str(Path(name)/(stem+f'_take_{i+1}.{extension}')) for i in range(len(takes))]
-            if any(Path(p).exists() for p in files) and QMessageBox.question(self,'Export Character','Replace existing files with these names?')!=QMessageBox.Yes:return
+            if any(Path(p).exists() for p in files) and QMessageBox.question(self,'导出角色','要替换同名文件吗？')!=QMessageBox.Yes:return
         self.start_character_job(dict(mode='export',output=str(self.character_path('export-'+uuid.uuid4().hex)),
             animation=str(self.character_path(c['animation'])),takes=takes,files=files,source_name=c['name'],**options))
 
@@ -137,9 +139,9 @@ class CharacterWorkspace:
                 if item is None:
                     item=QListWidgetItem();item.setData(Qt.UserRole,key);item.setData(Qt.UserRole+1,'#69c9b8')
                     item.setFlags(item.flags()|Qt.ItemIsUserCheckable);self.people_list.addItem(item)
-                item.setText(c['name']+(' · Needs retarget' if c.get('needs_retarget') else ''));item.setCheckState(Qt.Checked if c.get('visible',True) else Qt.Unchecked)
-                item.setToolTip('Character · '+c['kind'].upper()+'\nRight-click > Retarget to choose a source person. Check to show; uncheck to hide.\n'+
-                    (('Baked from '+c.get('source_name','source')+' ('+c.get('result','')+'). Apply Correction also updates linked characters. Retarget again after replacing source motion.') if c.get('takes') else 'Rest pose. No motion assigned.'))
+                item.setText(c['name']+(' · 待重定向' if c.get('needs_retarget') else ''));item.setCheckState(Qt.Checked if c.get('visible',True) else Qt.Unchecked)
+                item.setToolTip('角色 · '+c['kind'].upper()+'\n右键点击，选择「动作重定向」以指定源人物。勾选显示，取消勾选隐藏。\n'+
+                    (('动作烘焙自 '+c.get('source_name','源人物')+'（'+c.get('result','')+'）。应用校正时会同步更新关联角色。替换源动作后，请重新进行动作重定向。') if c.get('takes') else '静置姿势，尚未分配动作。'))
         finally:self.people_list.blockSignals(blocked)
         self.append_object_rows()
 
@@ -156,8 +158,8 @@ class CharacterWorkspace:
         if self.busy:return
         self.sync_characters()
         if len(self.characters)>=8:
-            QMessageBox.information(self,'Import Character','Up to 8 characters are supported per project.');return
-        name,_=QFileDialog.getOpenFileName(self,'Import Character','','Humanoid characters (*.fbx *.vrm *.pmx)')
+            QMessageBox.information(self,'导入角色','每个项目最多支持 8 个角色。');return
+        name,_=QFileDialog.getOpenFileName(self,'导入角色','','人形角色 (*.fbx *.vrm *.pmx)')
         if not name:return
         ident=uuid.uuid4().hex
         self.start_character_job(dict(mode='import',file=name,output=str(self.character_path(ident+'/asset')),id=ident))
@@ -193,16 +195,16 @@ class CharacterWorkspace:
         if self.busy:return
         c=next((c for c in self.characters if 'character:'+c['id']==ident),None)
         if c is None:return
-        menu=QMenu(self);retarget=menu.addMenu('Retarget')
+        menu=QMenu(self);retarget=menu.addMenu('动作重定向')
         sources=self.character_sources()
-        if not sources:retarget.addAction('No prepared source motion').setEnabled(False)
+        if not sources:retarget.addAction('没有已准备好的源动作').setEnabled(False)
         for source in sources:
             action=retarget.addAction(source['name'])
             action.triggered.connect(lambda checked=False,s=source:self.retarget_character(c,s))
-        export=menu.addAction('Export Character...');export.setEnabled(bool(c.get('takes')) and not c.get('needs_retarget'))
+        export=menu.addAction('导出角色…');export.setEnabled(bool(c.get('takes')) and not c.get('needs_retarget'))
         export.triggered.connect(lambda:self.export_character(c))
         menu.addSeparator()
-        remove=menu.addAction('Remove Character')
+        remove=menu.addAction('移除角色')
         try:
             if menu.exec(position)==remove:self.remove_character(c['id'])
         finally:menu.deleteLater()
@@ -239,7 +241,7 @@ class CharacterWorkspace:
     def retarget_character(self,c,source):
         if self.busy or self.contact_saving:return
         if self.active_result.startswith('corrected_') and self.current_export() is None:
-            self.status.setText('Apply contact changes before retargeting.');return
+            self.status.setText('请先应用接触校正，再进行动作重定向。');return
         folder=c['id']+'/animation-'+uuid.uuid4().hex
         job=dict(mode='retarget',output=str(self.character_path(folder)),asset=str(self.character_path(c['asset'])),id=c['id'],
                  animation=folder,result=self.active_result,source_name=source['name'],takes=source['takes'])
@@ -262,7 +264,7 @@ class CharacterWorkspace:
         folder=c['id']+'/animation-'+uuid.uuid4().hex
         job=dict(plan,mode='retarget',output=str(self.character_path(folder)),
                  asset=str(self.character_path(c['asset'])),animation=folder,
-                 refresh_label=f"Updating {c['name']} · {self.character_refresh_total-len(self.character_refresh_queue)}/{self.character_refresh_total}")
+                 refresh_label=f"正在更新 {c['name']} · {self.character_refresh_total-len(self.character_refresh_queue)}/{self.character_refresh_total}")
         self.start_character_job(job)
 
     def start_character_job(self,job):
@@ -280,7 +282,7 @@ class CharacterWorkspace:
         except Exception as exc:
             self.character_refresh_queue=[]
             self.status.setText(str(exc));return
-        self.stop_playback();self.character_job=job;self.character_started=time.monotonic();self.character_line='Starting character processing...';self.character_buffer='';self.character_cancelled=False
+        self.stop_playback();self.character_job=job;self.character_started=time.monotonic();self.character_line='正在启动角色处理…';self.character_buffer='';self.character_cancelled=False
         self._character_decoder=codecs.getincrementaldecoder("utf-8")("replace");self._character_pending=""
         p=QProcess(self);self.character_process=p
         env=QProcessEnvironment.systemEnvironment();env.insert('PYTHONUTF8','1');env.insert('PYTHONIOENCODING','utf-8');p.setProcessEnvironment(env)
@@ -307,7 +309,7 @@ class CharacterWorkspace:
     def character_progress(self):
         label=self.character_job.get('refresh_label')
         self.status.setText((label+' · ' if label else '')+self.character_line)
-        self.task_info.setText(f'Character · {time.monotonic()-self.character_started:.0f}s elapsed')
+        self.task_info.setText(f'角色 · 已用 {time.monotonic()-self.character_started:.0f} 秒')
 
     def character_finished(self,code,*args):
         if self.character_process is None:return
@@ -337,11 +339,11 @@ class CharacterWorkspace:
                     for c in changed:self.request_character(c)
                     self.append_character_rows()
             self.progress.setRange(0,100);self.progress.setValue(100 if saved else 0)
-            if saved:self.status.setText(f'Character ready · {result["seconds"]:.1f}s')
+            if saved:self.status.setText(f'角色已就绪 · 用时 {result["seconds"]:.1f} 秒')
             else:self.character_refresh_queue=[]
         else:
             self.character_refresh_queue=[]
-            self.status.setText('Character job cancelled.' if self.character_cancelled else 'Character processing failed. See Console.')
+            self.status.setText('已取消角色处理。' if self.character_cancelled else '角色处理失败，请查看控制台。')
             self.log.append(self.character_buffer);self.progress.setRange(0,100);self.progress.setValue(0)
         self.task_info.setText('');self.update_readiness();self.motion_view.update()
         if job.get('refresh_label'):
@@ -350,7 +352,7 @@ class CharacterWorkspace:
     def cancel_character(self):
         p=self.character_process
         if not p:return
-        self.character_cancelled=True;self.character_line='Cancelling character job...'
+        self.character_cancelled=True;self.character_line='正在取消角色处理…'
         helper=QProcess(self);self._character_killer=helper
         helper.start('taskkill',['/PID',str(p.processId()),'/T','/F'])
         helper.finished.connect(helper.deleteLater)
@@ -358,10 +360,14 @@ class CharacterWorkspace:
     def request_character(self,c):
         path=self.character_path(c['asset']);self.character_loader.request(path)
 
+    def character_preparing(self,message):
+        if self.character_process is None:
+            self.status.setText(TEXTURES_LOADING if message=='Loading original character textures...' else message)
+
     def character_ready(self,key,data):
         if self.character_loader.stop:return
         self.character_assets[key]=data
-        if self.status.text()=='Loading original character textures...':self.status.setText('Character preview ready.')
+        if self.status.text()==TEXTURES_LOADING:self.status.setText('角色预览已就绪。')
         if self.motion_view.joints is None and not self.motion_view._camera_initialized:
             v=data['asset']['vertices'];lo=v.min(0);hi=v.max(0)
             self.motion_view.scene_center=(lo+hi)*.5

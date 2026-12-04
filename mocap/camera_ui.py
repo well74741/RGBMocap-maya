@@ -9,7 +9,25 @@ from .viewer import VideoView
 from .camera_tracks import at,load,centers,intrinsics_at
 from .camera_alignment import MODELS
 
-BACKGROUND_HELP='Refine saved camera rotation using background features. Only validated corrections up to 2 degrees are applied. Unreliable samples retain the original camera. CPU processing; no motion re-inference or camera-position correction. Off keeps the original tracking.'
+BACKGROUND_HELP='利用背景特征微调已保存的相机旋转。仅应用通过验证且不超过 2 度的修正；不可靠的样本保留原始相机数据。使用 CPU 处理，不重新推理动作，也不修正相机位置。关闭后保留原始跟踪结果。'
+
+# Localize known preview tooltips without changing the saved-camera data or diagnostics.
+CAMERA_NOTES = {
+    'Estimated VGGT-Omega camera used for the hands and head. Scale can drift.':
+        '手部和头部使用 VGGT-Omega 估算的相机。尺度可能漂移。',
+    'Fixed camera used for the hands and head.': '手部和头部使用固定相机。',
+    'Imported camera calibration used for the hands and head.': '手部和头部使用导入的相机标定数据。',
+    'Saved first-person camera.': '已保存的第一人称相机。',
+    'Distorted camera videos may not align with the pinhole overlay.': '带畸变的视频可能无法与针孔相机叠加层对齐。',
+    'Estimated moving camera from masked DroidCalib and Metric3D; tracking and scale can drift.':
+        '使用遮罩辅助的 DroidCalib 和 Metric3D 估算移动相机；跟踪和尺度可能漂移。',
+    'Estimated VGGT camera path; movement scale is approximate. Motion scale 0 keeps the saved camera center. Gizmos only; video overlays keep the calibrated reference.':
+        '相机轨迹由 VGGT 估算，位移尺度为近似值。位移倍率为 0 时使用保存的相机中心。仅影响相机控件的显示，视频叠加层仍使用标定参考。',
+    'ExMR camera rotation; fixed camera position.': '使用 ExMR 相机旋转，相机位置固定。',
+    'Estimated ExMR camera movement from original paired world/camera roots. Approximate, not measured motion. Gizmos only; video overlays keep the calibrated reference.':
+        '根据原始世界坐标和相机坐标下的成对根节点估算 ExMR 相机位移，并非实测。仅影响相机控件的显示，视频叠加层仍使用标定参考。',
+    'Saved reference camera only; no dynamic camera translation is available.': '仅显示已保存的参考相机，无动态位移数据。',
+}
 
 class CameraLoader(QThread):
     ready=Signal(int,object)
@@ -40,19 +58,19 @@ class CameraLoader(QThread):
                     def activity(current,total):
                         elapsed=time.monotonic()-started
                         done=f' {current}/{total}' if total else ''
-                        remaining=f' | about {elapsed*(total-current)/current:.0f}s remaining' if current and total>current else ''
-                        if not cancelled():self.activity.emit(token,f'Refining camera background rotation{done} | {elapsed:.0f}s{remaining}')
+                        remaining=f' | 预计剩余 {elapsed*(total-current)/current:.0f} 秒' if current and total>current else ''
+                        if not cancelled():self.activity.emit(token,f'正在利用背景微调相机旋转{done} | 已用 {elapsed:.0f} 秒{remaining}')
                     try:result=refined(result,project,cancelled,activity,self.backgrounds)
                     except InterruptedError:
                         if not cancelled():raise
                     except (OSError,ValueError,RuntimeError,KeyError) as error:
-                        result=dict(result,warning=(result.get('warning','')+' Background camera refinement failed: '+str(error)+'. Original camera retained.').strip(),background_report=dict(failed=str(error)))
+                        result=dict(result,warning=(result.get('warning','')+' 背景相机微调失败：'+str(error)+'。已保留原始相机数据。').strip(),background_report=dict(failed=str(error)))
                 if background and result is not None and not cancelled():
                     from .camera_background_worker import current
-                    if not current(list(result.get('camera_sources',{}).items())):raise ValueError('Saved camera changed during background refinement. Reload the camera preview.')
+                    if not current(list(result.get('camera_sources',{}).items())):raise ValueError('背景微调期间已保存的相机数据发生变化。请重新加载相机预览。')
                 if not cancelled():self.ready.emit(token,result)
             except FileNotFoundError:
-                if not cancelled():self.failed.emit(token,'Saved camera data is incomplete. Prepare the motion preview before displaying cameras.')
+                if not cancelled():self.failed.emit(token,'已保存的相机数据不完整。请先准备动作预览，再显示相机。')
             except Exception as error:
                 if not cancelled():self.failed.emit(token,str(error))
 
@@ -120,24 +138,24 @@ class CameraTools:
         self.edit_controls={}
         self.canvas=CameraCanvas(self);stack.addWidget(w.motion_view);stack.addWidget(self.canvas)
         self.scale=QDoubleSpinBox();self.scale.setRange(0,100);self.scale.setDecimals(3);self.scale.setValue(1)
-        self.scale.setPrefix('Motion x ');self.scale.setSpecialValueText('Rotation only');self.scale.setMaximumWidth(150)
-        self.scale.setToolTip('Estimated camera movement: 1 uses the stored estimate, 0 fixes the camera center. Adjust the approximate distance scale. Camera gizmos only; video overlays and motion are unchanged.')
+        self.scale.setPrefix('位移倍率 × ');self.scale.setSpecialValueText('仅旋转');self.scale.setMaximumWidth(150)
+        self.scale.setToolTip('调整相机估算位移的比例：1 使用已保存的估算值，0 固定相机中心。仅影响相机控件的显示，不改变视频叠加层或动作。')
         header.addWidget(self.scale);self.scale.hide();self.scale.valueChanged.connect(self.scale_changed)
         self.loader=CameraLoader(w);self.loader.ready.connect(self.loaded);self.loader.failed.connect(self.failed);self.loader.activity.connect(self.activity);self.loader.start()
         w.video_view.frame_presented.connect(self.canvas.mirror)
         w.video_view.projected_overlay=self.paint_video_overlay
     def add_adjustment(self, model, layout):
-        button=QPushButton('Adjust Camera')
-        button.setToolTip('Align the saved camera and body with the world floor. Applies to every person in a shared scene.')
+        button=QPushButton('调整相机')
+        button.setToolTip('将已保存的相机和人体对齐到世界地面。适用于共享场景中的所有人物。')
         button.clicked.connect(self.start_edit)
         layout.addWidget(button)
         controls=QWidget()
         row=QHBoxLayout(controls)
         row.setContentsMargins(0,0,0,0)
         for label, slot, help_text in (
-            ('Apply',self.apply_edit,'Save this camera placement and update the motion.'),
-            ('Cancel',self.cancel_edit,'Discard the current edit.'),
-            ('Reset',self.reset_edit,'Return the draft to the original estimated camera. Apply to save it.'),
+            ('应用',self.apply_edit,'保存当前相机位置和朝向，并更新动作。'),
+            ('取消',self.cancel_edit,'放弃本次编辑。'),
+            ('重置',self.reset_edit,'将编辑中的相机恢复到原始估算状态。点击“应用”保存。'),
         ):
             action=QPushButton(label)
             action.setToolTip(help_text)
@@ -170,7 +188,7 @@ class CameraTools:
         if self.data is None:
             self.key=None
         if self.preview():
-            w.view_choice.setCurrentText('Perspective')
+            w.view_choice.setCurrentIndex(w.view_choice.findData('Perspective'))
         self.sync()
 
     def place_editor(self):
@@ -185,15 +203,15 @@ class CameraTools:
         if w.people_root is not None:
             stamp=self.data.get('scene_alignment_source')
             if stamp is None:
-                raise ValueError('Shared camera is unavailable. Use Prepare Preview.')
+                raise ValueError('共享相机不可用。请使用“准备预览”。')
             self.edit_alignment=read_scene(self.edit_project)
             if w.scene_data.alignment!=self.edit_alignment:
-                raise ValueError('The shared motion changed. Reload the scene and reopen Adjust Camera.')
+                raise ValueError('共享动作已更改。请重新加载场景，再打开“调整相机”。')
         else:
             stamp=file_stat(self.edit_project/SOURCE)
             self.edit_alignment=read_alignment(self.edit_project)
         if self.edit_alignment!=self.data.get('camera_alignment'):
-            raise ValueError('The saved camera changed. Reopen Adjust Camera.')
+            raise ValueError('已保存的相机数据发生变化。请重新打开“调整相机”。')
         saved=np.eye(4) if self.edit_alignment is None else np.asarray(self.edit_alignment)
         view.camera_edit=CameraGizmo(self.edit_project,stamp,center,saved)
         # Keep the actor and first camera within the editor's view.
@@ -202,7 +220,7 @@ class CameraTools:
         aspect=max(.4,min(1.,view.width()/max(1,view.height())))
         view.distance=max(view.distance,np.linalg.norm(center-target)*1.8/aspect)
         view.auto_fit=False
-        w.status.setText('Drag camera arrows to move or rings to rotate. Apply, Cancel or Reset.')
+        w.status.setText('拖动相机箭头可移动，拖动圆环可旋转。可应用、取消或重置调整。')
         view.update()
 
     def clear_edit(self):
@@ -214,7 +232,7 @@ class CameraTools:
     def cancel_edit(self):
         self.clear_edit()
         self.sync()
-        self.w.status.setText('Camera adjustment cancelled.')
+        self.w.status.setText('已取消相机调整。')
 
     def reset_edit(self):
         edit=self.w.motion_view.camera_edit
@@ -237,18 +255,18 @@ class CameraTools:
         kind=w.selected_result()
         base=base_result(kind)
         if not result_is_current(w.project,base):
-            w.status.setText('Prepare the selected motion before applying the camera adjustment.')
+            w.status.setText('请先准备所选动作的预览，再应用相机调整。')
             return
         jobs=[('export',['--result',kind])]
         if kind.startswith('corrected_'):
             info=w.contact_tracks.get(base)
             if info and info.get('unsaved'):
-                w.status.setText('Save the contact-lock timing before applying the camera adjustment.')
+                w.status.setText('请先保存接触锁定时序，再应用相机调整。')
                 return
             jobs.insert(0,('correct',['--result',kind]))
         try:
             if any(file_stat(path)!=stamp for path,stamp in self.data['camera_sources'].items()):
-                raise ValueError('The saved camera changed. Reopen Adjust Camera.')
+                raise ValueError('已保存的相机数据发生变化。请重新打开“调整相机”。')
             transform=edit.transform@edit.saved_alignment
             changed=save(w.project,transform,edit.stamp,self.edit_alignment)
         except (OSError,ValueError,KeyError) as error:
@@ -261,7 +279,7 @@ class CameraTools:
             self.sync()
         else:
             self.sync()
-            w.status.setText('Camera placement is unchanged.')
+            w.status.setText('相机位置和朝向未变更。')
     def apply_scene_edit(self, edit):
         from .camera_alignment import save_scene
         from .result_artifacts import file_stat
@@ -269,11 +287,11 @@ class CameraTools:
         w=self.w
         kind=w.selected_result()
         if kind.startswith('corrected_') and any(track.get('unsaved') for track in w.contact_tracks.values() if track):
-            w.status.setText('Save the contact-lock timing before applying the camera adjustment.')
+            w.status.setText('请先保存接触锁定时序，再应用相机调整。')
             return
         try:
             if any(file_stat(path)!=stamp for path,stamp in self.data['camera_sources'].items()):
-                raise ValueError('The shared camera changed. Reopen Adjust Camera.')
+                raise ValueError('共享相机已更改。请重新打开“调整相机”。')
             changed=save_scene(w.people_root,edit.transform@edit.saved_alignment,edit.stamp,self.edit_alignment)
         except (OSError,ValueError,KeyError) as error:
             w.status.setText(str(error))
@@ -281,13 +299,13 @@ class CameraTools:
         self.clear_edit()
         if not changed:
             self.sync()
-            w.status.setText('Camera placement is unchanged.')
+            w.status.setText('相机位置和朝向未变更。')
             return
         self.key=None
         if kind.startswith('corrected_'):
             w.apply_scene_correction(kind, camera_changed=True)
         else:
-            w.status.setText('Camera placement applied to the shared scene.')
+            w.status.setText('已将相机调整应用到共享场景。')
         if not w.busy:
             w.request_people_scene(force=True)
         self.sync()
@@ -307,8 +325,9 @@ class CameraTools:
         if token!=self.token:return
         self.message=message;self.w.motion_view.camera_message=message
         self.canvas.update();self.w.video_view.update();self.w.motion_view.update()
-    def preview(self):return self.w.view_choice.currentText()=='Camera Preview'
+    def preview(self):return self.w.view_choice.currentData()=='Camera Preview'
     def set_view(self,name):
+        if name is None:return
         self.stack.setCurrentIndex(int(name=='Camera Preview'))
         if name!='Camera Preview':self.w.motion_view.set_view(name)
         else:self.canvas.mirror()
@@ -324,11 +343,11 @@ class CameraTools:
         native_soma=w.model_choice.currentData()=='gemx'
         w.mano_overlay.setVisible(w.model_choice.currentData()=='vidihand2' and not self.preview())
         self.scale.setVisible(bool(self.data and view.show_cameras and not self.preview() and any(c['displacement'] is not None for c in self.data['cameras'])))
-        item=w.view_choice.model().item(w.view_choice.findText('Camera Preview'))
+        item=w.view_choice.model().item(w.view_choice.findData('Camera Preview'))
         if item is not None:item.setEnabled(not native_soma)
         w.viewport_checks['show_cameras'].setVisible(not native_soma)
         if native_soma and self.preview():
-            w.view_choice.setCurrentText(view.view_name)
+            w.view_choice.setCurrentIndex(w.view_choice.findData(view.view_name))
         left=w.video_view.show_observations and w.project is not None and w.preview_data is not None
         wanted=(view.show_cameras or self.preview() or left or self.edit_project is not None) and not native_soma
         background=self.edit_project is None and self.background_options().get(w.model_choice.currentData(),False)
@@ -346,27 +365,35 @@ class CameraTools:
         view.camera_records=[];view.camera_message='';self.canvas.frame=None;self.canvas.pair=None
         self.message=''
         if wanted:
-            self.message='Camera data is paused during processing.' if w.busy else 'Loading saved cameras...'
-            if project is None:self.message='Open a reconstructed project to show saved cameras.'
+            self.message='处理期间暂停加载相机数据。' if w.busy else '正在加载已保存的相机…'
+            if project is None:self.message='打开已重建的项目以显示保存的相机。'
             elif not w.busy:self.token=self.loader.request(project,w.people_root,background)
             view.camera_message=self.message
         self.canvas.update();w.video_view.update();view.update()
     def loaded(self,token,data):
         if token!=self.token:return
-        self.data=data;self.message='Refining camera background rotation...' if data.get('background_pending') else data.get('warning','');self.w.motion_view.camera_message=self.message
+        self.data=data;self.message='正在利用背景微调相机旋转…' if data.get('background_pending') else data.get('warning','');self.w.motion_view.camera_message=self.message
         report=data.get('background_report')
         if report is not None:
-            summary=report.get('skipped') or report.get('failed') or f"{report.get('accepted',0)}/{len(report.get('samples',[]))} samples accepted; "+('cached; no new processing' if report.get('cache_hit') else f"{report.get('elapsed_seconds',0):.2f}s; CPU")
-            if 'accepted' in report and not report['accepted']:summary+='; original camera retained'
+            summary=report.get('skipped') or report.get('failed') or f"{report.get('accepted',0)}/{len(report.get('samples',[]))} 个样本通过验证；"+('已使用缓存，无需重新处理' if report.get('cache_hit') else f"{report.get('elapsed_seconds',0):.2f} 秒（CPU）")
+            if 'accepted' in report and not report['accepted']:summary+='；已保留原始相机数据'
             control=getattr(self.w,data['model']+'_background',None)
-            if control is not None:control.setToolTip(BACKGROUND_HELP+' Last result: '+summary)
+            if control is not None:control.setToolTip(BACKGROUND_HELP+' 最近一次结果：'+summary)
             log_key=(str(self.w.project),data['model'],summary)
             if log_key!=self.background_log_key:
-                self.background_log_key=log_key;self.w.log.append('Camera background refinement ('+data['model']+'): '+summary)
+                self.background_log_key=log_key;self.w.log.append('相机背景微调（'+data['model']+'）：'+summary)
         self.scale.blockSignals(True);self.scale.setValue(self.scale_values.get(data['model'],1));self.scale.blockSignals(False)
         self.scale.setVisible(self.w.motion_view.show_cameras and not self.preview() and any(c['displacement'] is not None for c in data['cameras']))
-        self.w.viewport_checks['show_cameras'].setToolTip('Show saved cameras. Display only. '+data['note'])
-        self.canvas.setToolTip(data['note']);self.scale_changed()
+        base_note, separator, detail=data['note'].partition(' Background rotation refinement: ')
+        note=CAMERA_NOTES.get(base_note,base_note)
+        if separator:
+            if report is not None and 'accepted' in report:
+                accepted,total=report['accepted'],len(report.get('samples',[]))
+                note+=f'背景旋转微调：{accepted}/{total} 个样本通过验证；源动作和相机中心不变。'
+            else:
+                note+=separator+detail
+        self.w.viewport_checks['show_cameras'].setToolTip('显示已保存的相机，仅影响预览。'+note)
+        self.canvas.setToolTip(note);self.scale_changed()
         if self.edit_project is not None and self.w.motion_view.camera_edit is None:
             self.begin_loaded_edit()
     def begin_loaded_edit(self):
@@ -407,9 +434,9 @@ class CameraTools:
         try:
             if self.canvas.frame is not None and pair:
                 camera,matrix,k,paired_actors=pair
-                if matrix is None:message='Outside saved camera timing.'
+                if matrix is None:message='当前帧不在已保存的相机时间范围内。'
                 else:
-                    if labels:message=camera['name']+' | saved camera / displayed source frame'
+                    if labels:message=camera['name']+' | 已保存的相机 / 当前源视频帧'
                     if bones:
                         painter.setClipRect(rect);width,height=camera['size']
                         for points,parents,color in paired_actors:
@@ -425,7 +452,7 @@ class CameraTools:
                                 q[:,0]=rect.left()+q[:,0]*rect.width()/width;q[:,1]=rect.top()+q[:,1]*rect.height()/height
                                 painter.drawLine(QPointF(*q[0]),QPointF(*q[1]))
                         painter.setClipping(False)
-                    if labels and not paired_actors:message+=' | no source bones at this time'
+                    if labels and not paired_actors:message+=' | 当前帧没有源骨骼'
                     if labels and self.message:message+='\n'+self.message
             if message:
                 painter.setPen(QColor('#e8c38d' if self.message else '#dddddd'))

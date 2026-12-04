@@ -222,4 +222,4 @@ def draw_objects(view, painter, native, clear_depth):
                 p = QPointF(*xy)
                 painter.drawEllipse(p, 5, 5)
                 painter.setPen(color)
-                painter.drawText(p + QPointF(8, -6), 'L Hand' if side == 0 else 'R Hand')
+                painter.drawText(p + QPointF(8, -6), '左手' if side == 0 else '右手')

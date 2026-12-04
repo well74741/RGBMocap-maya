@@ -15,8 +15,8 @@ def targets(files):
 
 
 def choose_combined(parent):
-    name, _ = QFileDialog.getSaveFileName(parent, 'Export One Blender File', 'Motion.blend',
-                                           'Blender (*.blend)', options=QFileDialog.DontConfirmOverwrite)
+    name, _ = QFileDialog.getSaveFileName(parent, '导出为单个 Blender 文件', 'Motion.blend',
+                                           'Blender 工程 (*.blend)', options=QFileDialog.DontConfirmOverwrite)
     return Path(name).with_suffix('.blend') if name else None
 
 
@@ -25,11 +25,11 @@ def export_scene(w, takes):
     from .blend_support import partial,read
     try:
         if w.people_root is None or read(w.people_root/'project.json').get('pipeline',{}).get('model')!='mamma':
-            raise ValueError('Open a reconstructed MAMMA people scene first.')
-        if not takes:raise ValueError('Choose at least one ready take to export.')
+            raise ValueError('请先打开已重建的 MAMMA 人物场景。')
+        if not takes:raise ValueError('请至少选择一个可以导出的片段。')
         people=list(dict.fromkeys(take.person_id for take in takes))
         take_paths=[take.project.relative_to(w.people_root.resolve()).as_posix() for take in takes]
-        name,_=QFileDialog.getSaveFileName(w,'Export MAMMA Blender Scene','MAMMA scene.blend','Blender (*.blend)',options=QFileDialog.DontConfirmOverwrite)
+        name,_=QFileDialog.getSaveFileName(w,'导出 MAMMA Blender 场景','MAMMA scene.blend','Blender 工程 (*.blend)',options=QFileDialog.DontConfirmOverwrite)
         if not name:return
         target=Path(name)
         if target.suffix.lower()!='.blend':target=target.with_suffix('.blend')
@@ -41,4 +41,4 @@ def export_scene(w, takes):
                                  smooth_face=options.get('smooth_face',False)))
         w._motion_export_targets=[str(target)];w._fbx_export_cleanup=(request,[partial(target.parent,request)])
         w.start_jobs([('save_blend_scene',['--project',str(w.project),'--output',str(request)])])
-    except (OSError,ValueError,KeyError) as error:w.status.setText('MAMMA scene export unavailable: '+str(error))
+    except (OSError,ValueError,KeyError) as error:w.status.setText('无法导出 MAMMA 场景：'+str(error))

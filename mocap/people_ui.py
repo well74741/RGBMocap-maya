@@ -18,15 +18,15 @@ from .people_store import load_people,save_people,root_for,safe_child,DEFAULT_CO
 PERSON_THUMBNAIL_ROLE = Qt.UserRole + 2
 
 PEOPLE_HELP = (
-    'Reconstruct 3D automatically tracks one person. For several people or a specific person, '
-    'use Find person first.\n\n'
-    'Check a person to reconstruct and show them. Select a row to preview their motion and '
-    'edit their contact timings. Selecting a row does not change its checkbox.\n\n'
-    'Right-click a row to rename it. Click its color square to change the display color. '
-    'Names are used for FBX files and rigs; colors affect the preview only.\n\n'
-    'Use the take list to switch between saved frame ranges and see which results are ready.\n\n'
-    'Automatic single-person tracking may switch people when they cross or overlap. '
-    'Use Find person when keeping a specific identity matters.'
+    '“重建 3D 动作”会自动跟踪一人。如需重建多人或指定人物，'
+    '请先使用“查找人物”。\n\n'
+    '勾选人物可重建并显示该人物。选中一行可预览动作、'
+    '编辑接触时序；选中行不会改变勾选状态。\n\n'
+    '右键点击一行可重命名，点击色块可更改显示颜色。'
+    '人物名称用于 FBX 文件和骨架命名；颜色仅影响预览。\n\n'
+    '使用动作片段列表切换已保存的帧范围，并查看哪些结果已就绪。\n\n'
+    '人物交错或重叠时，自动单人跟踪可能会切换目标。'
+    '如需始终跟踪同一人物，请使用“查找人物”。'
 )
 
 
@@ -82,7 +82,7 @@ class PeopleList(QListWidget):
         if isinstance(ident,str) and ident.startswith('object:'):
             self.objectMenuRequested.emit(ident,event.globalPos());return
         menu=QMenu(self)
-        action=menu.addAction('Rename...')
+        action=menu.addAction('重命名…')
         try:
             if menu.exec(event.globalPos())==action:self.renameRequested.emit(ident)
         finally:menu.deleteLater()
@@ -112,7 +112,7 @@ class PeopleList(QListWidget):
         if event.type()==QEvent.ToolTip:
             index=self.indexAt(event.pos())
             if index.isValid() and not isinstance(index.data(Qt.UserRole),str) and self.color_rect(index).contains(event.pos()):
-                QToolTip.showText(event.globalPos(),tooltip_text(f"Change color | {index.data()}"),self)
+                QToolTip.showText(event.globalPos(),tooltip_text(f"更改颜色 | {index.data()}"),self)
                 return True
         return super().viewportEvent(event)
 
@@ -206,7 +206,7 @@ class PeopleWorkspace:
             self.scene_data.close_windows()
         self._scene_key=key
         self.motion_view.people_mode=True
-        self.motion_view.scene_message='Loading shared scene...'
+        self.motion_view.scene_message='正在加载共享场景…'
         self.motion_view.set_people_scene(None)
         self.scene_data=None
         if force:
@@ -236,9 +236,9 @@ class PeopleWorkspace:
 
     def sync_shared_floor_controls(self):
         if self.people_root is None:
-            self.auto_floor.setText('Auto Floor Height')
-            self.floor_height_label.setText('Floor Height (World Y)')
-            self.floor_description.setText('Enable Correction Floor below the viewport to preview this height.\nHigher values raise the correction floor.\nApply Correction updates the motion.')
+            self.auto_floor.setText('自动地面高度')
+            self.floor_height_label.setText('地面高度（世界 Y 轴）')
+            self.floor_description.setText('开启视口下方的“校正地面”以预览此高度。\n数值越大，校正地面越高。\n点击“应用校正”可更新动作。')
             self.sync_correction_floor_preview()
             return
         from .scene_floor import ensure_config,current_resolution
@@ -250,9 +250,9 @@ class PeopleWorkspace:
             self.floor_height.setValue(resolved['floor'] if options['auto_floor'] and resolved else options['floor'])
         finally:
             self.auto_floor.blockSignals(False);self.floor_height.blockSignals(False);self.correction_mode.blockSignals(False)
-        self.auto_floor.setText('Auto Scene Floor')
-        self.floor_height_label.setText('Floor Height (Shared World Y)')
-        self.floor_description.setText('Correction Floor below the viewport shows the shared plane for all people.\nHigher values raise the correction floor.\nApply Correction updates available actors.')
+        self.auto_floor.setText('自动场景地面')
+        self.floor_height_label.setText('地面高度（共享世界 Y 轴）')
+        self.floor_description.setText('视口下方的“校正地面”显示所有人物共用的地面。\n数值越大，校正地面越高。\n点击“应用校正”可更新具备动作数据的人物。')
         if self.correction_mode.currentData()=='multi_level':self.update_correction_description()
         self.sync_correction_floor_preview()
 
@@ -261,9 +261,9 @@ class PeopleWorkspace:
         from .workflow_jobs import scene_correction_jobs
         jobs, skipped = scene_correction_jobs(self.people_root, self.people_state['people'], kind)
         for name in skipped:
-            self.log.append(f'{name}: Apply Correction skipped this take because its base motion is unavailable. Reconstruct it first.')
+            self.log.append(f'{name}：缺少基础动作，已跳过此片段的校正。请先重建此片段。')
         if not jobs:
-            self.status.setText('Reconstruct a person before applying the shared scene floor.');return
+            self.status.setText('请先重建人物，再应用共享场景地面。');return
         self._people_batch=True
         self._people_inference_jobs=[]
         self._people_post_jobs=[];self._people_return_id=self.active_person_id
@@ -273,9 +273,9 @@ class PeopleWorkspace:
     def people_scene_failed(self,generation,message):
         if generation==self.scene_loader.generation:
             self._scene_key=None
-            self.motion_view.scene_message='Shared scene unavailable.\n'+message
+            self.motion_view.scene_message='共享场景不可用。\n'+message
             self.motion_view.update()
-            self.status.setText('Shared scene unavailable: '+message)
+            self.status.setText('共享场景不可用：'+message)
 
     def sync_scene_visibility(self):
         self.motion_view.single_actor_visible=self._single_actor is None or self._single_actor.get('checked',True)
@@ -301,32 +301,33 @@ class PeopleWorkspace:
         self.people_tabs.setObjectName('peopleTabs')
         tabs_layout.addWidget(self.people_tabs)
         people_page = QWidget()
-        self.people_tabs.addTab(people_page, 'Track')
-        self.people_tabs.addTab(self.build_stream_page(), 'Stream')
+        self.people_tabs.addTab(people_page, '跟踪')
+        self.people_tabs.addTab(self.build_stream_page(), '推流')
         self.people_tabs.currentChanged.connect(self.stream_tab_changed)
         column = QVBoxLayout(people_page)
         column.setContentsMargins(6,6,6,6);column.setSpacing(5)
         header=QHBoxLayout()
-        header.addWidget(QLabel('Tracks'));header.addStretch()
+        header.addWidget(QLabel('轨道列表'));header.addStretch()
         self.people_help_button=QPushButton('?')
         self.people_help_button.setFixedWidth(26)
-        self.people_help_button.setAccessibleName('Track Help')
-        self.people_help_button.setToolTip('Show how to work with person and object tracks.')
+        self.people_help_button.setAccessibleName('轨道帮助')
+        self.people_help_button.setToolTip('查看人物轨道和物体轨道的使用方法。')
         self.people_help_dialog=QMessageBox(self)
-        self.people_help_dialog.setWindowTitle('Track Help')
+        self.people_help_dialog.setWindowTitle('轨道帮助')
         self.people_help_dialog.setTextFormat(Qt.PlainText)
-        self.people_help_dialog.setText(PEOPLE_HELP + '\n\nAfter FlowHMR reconstruction, use Track Object to '
-            'track a sphere, rod or box. Moving-camera clips require VGGT-Ω OPT. '
-            'Right-click an object row for Edit Transform, Contact, export or deletion.')
+        self.people_help_dialog.setText(PEOPLE_HELP + '\n\n使用 FlowHMR 重建后，点击“跟踪物体”可'
+            '跟踪球体、杆状物或盒体。移动相机片段需要 VGGT-Ω OPT。'
+            '右键点击物体行，可编辑变换、设置接触、导出或删除。')
         self.people_help_dialog.setStandardButtons(QMessageBox.Close)
+        self.people_help_dialog.button(QMessageBox.Close).setText('关闭')
         self.people_help_button.clicked.connect(self.people_help_dialog.open)
         header.addWidget(self.people_help_button)
         column.addLayout(header)
         self.people_list = PeopleList()
-        self.people_list.setToolTip(tooltip_text('Check to reconstruct and show; select to edit. Use ? for help.'))
+        self.people_list.setToolTip(tooltip_text('勾选可重建并显示，选中可编辑。点击 ? 查看帮助。'))
         self.people_list.setMinimumWidth(140)
         self.people_list.setIconSize(QSize(42,56))
-        self.people_list.setAccessibleName('People: check to extract and show, select to edit')
+        self.people_list.setAccessibleName('人物：勾选可提取并显示，选中可编辑')
         self.people_list.currentItemChanged.connect(self.person_selected)
         self.people_list.itemChanged.connect(self.person_checked)
         self.people_list.colorRequested.connect(self.choose_person_color)
@@ -334,8 +335,8 @@ class PeopleWorkspace:
         self.people_list.objectMenuRequested.connect(self.object_menu)
         column.addWidget(self.people_list,1)
         self.person_takes = QComboBox()
-        self.person_takes.setAccessibleName('Visible motion interval')
-        self.person_takes.setToolTip(tooltip_text('Choose a visible section of this person\'s motion. Separate takes avoid filling gaps while the person is out of view.'))
+        self.person_takes.setAccessibleName('可见动作区间')
+        self.person_takes.setToolTip(tooltip_text('选择此人物可见的动作片段。使用独立片段可避免填补人物离开画面期间的空白。'))
         self.person_takes.currentIndexChanged.connect(self.person_take_selected)
         self.person_takes.hide()
         column.addWidget(self.person_takes)
@@ -350,26 +351,26 @@ class PeopleWorkspace:
         video.setMinimumWidth(260)
         movie_layout.addWidget(video,1)
         self.build_mamma_thumbnails(movie_layout)
-        self.find_person_button = QPushButton('Find person')
-        self.find_person_button.setToolTip(tooltip_text('Find people in the video so you can choose who to reconstruct. Useful for multiple people or a specific person.'))
+        self.find_person_button = QPushButton('查找人物')
+        self.find_person_button.setToolTip(tooltip_text('查找视频中的人物，以便选择重建对象。适用于重建多人或指定人物。'))
         self.find_person_button.clicked.connect(self.find_people)
-        self.track_object_button = QPushButton('Track Object')
+        self.track_object_button = QPushButton('跟踪物体')
         self.track_object_button.setEnabled(False)
         self.track_object_button.clicked.connect(self.open_object_tracking)
         self.people_tracker = QComboBox()
-        self.people_tracker.setAccessibleName('Person tracking model')
-        self.people_tracker.addItem('Default', 'default')
+        self.people_tracker.setAccessibleName('人物跟踪模型')
+        self.people_tracker.addItem('默认', 'default')
         self.people_tracker.addItem('SAM 3.1', 'sam31')
-        self.people_tracker.setToolTip('Choose the person tracker used by Find person.')
+        self.people_tracker.setToolTip('选择“查找人物”使用的跟踪模型。')
         self._sam31_prompt = 'person'
         self.motion_fps = QComboBox()
         self.motion_fps.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.motion_fps.setAccessibleName('Motion FPS')
-        self.motion_fps.addItem('30 fps (Default)', 'default')
-        self.motion_fps.addItem('Original FPS', 'original')
+        self.motion_fps.setAccessibleName('动作帧率')
+        self.motion_fps.addItem('30 fps（默认）', 'default')
+        self.motion_fps.addItem('源视频帧率', 'original')
         self.motion_fps.currentIndexChanged.connect(self.change_motion_fps)
-        self.rife_interpolation = QCheckBox('RIFE Frame Interpolation')
-        self.rife_interpolation.setToolTip('Use RIFE 4.9 to bring video below 30 fps to 30 fps before offline reconstruction. Download the optional weights in Model Manager. The original video is preserved.')
+        self.rife_interpolation = QCheckBox('RIFE 插帧')
+        self.rife_interpolation.setToolTip('离线重建之前，用 RIFE 4.9 将低于 30 fps 的视频插帧至 30 fps。请在模型管理器中下载可选权重。原始视频不受影响。')
         self.movie_footer = MovieFooter((self.find_person_button, self.track_object_button, self.people_tracker,
                                          self.motion_fps, self.rife_interpolation))
         movie_layout.addWidget(self.movie_footer)
@@ -413,7 +414,7 @@ class PeopleWorkspace:
         from .rife_video import MODEL_KEY
         if not interpolation or ready(BY_KEY[MODEL_KEY]):
             return True
-        self.status.setText('Download RIFE 4.9 in Model Manager, or turn off RIFE Frame Interpolation.')
+        self.status.setText('请在模型管理器中下载 RIFE 4.9，或关闭“RIFE 插帧”。')
         self.open_model_manager()
         return False
 
@@ -425,11 +426,18 @@ class PeopleWorkspace:
         from .motion_fps import original_unavailable
         fps = getattr(self, '_rife_source_fps', 0)
         reason = original_unavailable(self.model_choice.currentData(), fps)
-        self.motion_fps.setItemText(1, f'Original FPS ({fps:.2f})' if fps else 'Original FPS')
+        self.motion_fps.setItemText(1, f'源视频帧率（{fps:.2f} fps）' if fps else '源视频帧率')
         self.fit_motion_fps_width()
         self.motion_fps.model().item(1).setEnabled(not reason)
-        self.motion_fps.setItemData(1, reason or 'Use the constant frame rate of the source video.', Qt.ToolTipRole)
-        self.motion_fps.setToolTip(reason or 'Choose the frame rate for inference and the resulting motion. Original FPS requires constant frame rate video.')
+        reason_label = {
+            'Original FPS is not available for this motion model.': '此动作模型不支持源视频帧率。',
+            'Open a video to use Original FPS.': '请先打开视频，再使用源视频帧率。',
+            'Original FPS requires at least 1 fps.': '源视频帧率必须至少为 1 fps。',
+            'PromptHMR supports Original FPS up to 60 fps.': 'PromptHMR 支持最高 60 fps 的源视频帧率。',
+            'Original FPS supports video up to 120 fps.': '源视频帧率最高支持 120 fps。',
+        }.get(reason, reason)
+        self.motion_fps.setItemData(1, reason_label or '使用源视频的固定帧率。', Qt.ToolTipRole)
+        self.motion_fps.setToolTip(reason_label or '选择推理和输出动作的帧率。“源视频帧率”要求视频使用固定帧率。')
         self.motion_fps.setEnabled(enabled and self.video_readable)
         from .rife_video import recipe
         self.rife_interpolation.setEnabled(enabled and self.video_readable and self.motion_fps.currentData() != 'original'
@@ -465,7 +473,7 @@ class PeopleWorkspace:
                     self._single_actor=preferences(project)
                     self._single_actor.update(frames=manifest['frames'], observations=manifest['frames'])
                     self._single_actor_project=Path(project)
-                    self.update_single_actor_row('1 primary person reconstructed')
+                    self.update_single_actor_row('已重建 1 名主要人物')
             elif (Path(project)/'tracking.npz').is_file():self.begin_single_tracking(project,loading=True)
             return
         self._single_actor = self._single_actor_project = None
@@ -485,14 +493,14 @@ class PeopleWorkspace:
                 item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if person.get('checked') else Qt.Unchecked)
                 self.set_person_thumbnail(item, self.person_thumbnail(person))
-                item.setToolTip(tooltip_text(f"{person['name']} | {person['observations']} observed frames\nCheck to reconstruct and show; select to edit. Right-click to rename."))
+                item.setToolTip(tooltip_text(f"{person['name']} | {person['observations']} 帧检测到人物\n勾选可重建并显示，选中可编辑。右键可重命名。"))
                 self.people_list.addItem(item)
                 if person['id']==ident:self.people_list.setCurrentItem(item)
             self.populate_person_takes()
         finally:
             self._people_syncing = False
         count=len(state['people'])
-        self.set_people_note(f"{count} {'person' if count==1 else 'people'} found")
+        self.set_people_note(f"找到 {count} 人")
         self.apply_person_color()
         self.request_people_scene()
         # Opening the group selects its current person; existing projects without
@@ -519,7 +527,7 @@ class PeopleWorkspace:
             self._single_actor.update(pending=True,observations=0,thumbnail=None)
             self._single_actor_project=self.project
         self.active_person_id=1
-        self.update_single_actor_row('Loading tracked person...' if loading else 'Tracking one person...')
+        self.update_single_actor_row('正在加载人物跟踪结果…' if loading else '正在跟踪单个人物…')
 
     def update_single_actor_row(self,message=None):
         person=self._single_actor
@@ -535,15 +543,15 @@ class PeopleWorkspace:
             item.setCheckState(Qt.Checked if person['checked'] else Qt.Unchecked)
             self.set_person_thumbnail(item, person.get('thumbnail'))
             count=person.get('observations',0)
-            item.setToolTip(tooltip_text(f"{person['name']} | GEM-X primary person\nCheck to show in the viewport." if self.model_choice.currentData()=='gemx' else
-                f"{person['name']} | Automatic single-person target | {count} observed frames\n"
-                'Check to extract and show; select to edit. Use Find person for identity-aware selection.\n'
-                'This tracker may switch people when they cross or overlap.'))
+            item.setToolTip(tooltip_text(f"{person['name']} | GEM-X 主要人物\n勾选后在视口中显示。" if self.model_choice.currentData()=='gemx' else
+                f"{person['name']} | 自动跟踪的单人目标 | {count} 帧检测到人物\n"
+                '勾选可提取并显示，选中可编辑。要指定跟踪对象，请使用“查找人物”。\n'
+                '人物交错或重叠时，跟踪目标可能会切换。'))
             self.people_list.setCurrentItem(item)
             self.person_takes.clear();self.person_takes.hide()
         finally:self._people_syncing=False
-        self.set_people_note(message or ('Tracking one person...' if person.get('pending') else
-            '1 person tracked automatically'))
+        self.set_people_note(message or ('正在跟踪单个人物…' if person.get('pending') else
+            '已自动跟踪 1 人'))
         self.apply_person_color()
 
         if hasattr(self,'append_character_rows'):self.append_character_rows()
@@ -555,7 +563,7 @@ class PeopleWorkspace:
         if snapshot is None:
             if self._single_actor is not None and self._single_actor.get('pending'):
                 self.reset_people()
-                self.set_people_note('No tracked person available.')
+                self.set_people_note('没有可用的人物跟踪结果。')
             return
         self.begin_single_tracking(project,loading=True)
         self._single_actor.update(snapshot)
@@ -568,14 +576,14 @@ class PeopleWorkspace:
         if event['type']=='progress' and event.get('stage')=='track':
             self.begin_single_tracking(job)
             if self._single_actor:
-                self.set_people_note(f"Tracking one person... {event.get('current',0)} / {event.get('total',0)} frames")
+                self.set_people_note(f"正在跟踪单个人物… {event.get('current',0)} / {event.get('total',0)} 帧")
         elif event['type']=='complete' and event.get('stage')=='track':
             self.refresh_results()
 
     def finish_single_tracking(self):
         if self.people_root is None and self._single_actor and self._single_actor.get('pending') and (self.failed or self.cancelled):
             self.reset_people()
-            self.set_people_note('Tracking failed.' if self.failed else 'Tracking cancelled.')
+            self.set_people_note('跟踪失败。' if self.failed else '已取消跟踪。')
 
     def set_person_thumbnail(self, item, image):
         item.setData(PERSON_THUMBNAIL_ROLE, image)
@@ -614,9 +622,17 @@ class PeopleWorkspace:
             takes=person.get('takes',[]) if person else []
             for choice in self.take_choices([person] if person else []):
                 index=self.person_takes.count()
-                self.person_takes.addItem(f'{choice.frames} · {choice.status}',
+                frames = f'第 {choice.first + 1}–{choice.end} 帧'
+                status = {
+                    'Ready': '就绪',
+                    'Pending contact edits': '接触编辑待保存',
+                    'Apply Correction': '需要应用校正',
+                    'Reconstruct 3D': '需要重建 3D 动作',
+                    'Prepare Preview': '需要准备预览',
+                }.get(choice.status, choice.status)
+                self.person_takes.addItem(f'{frames} · {status}',
                                           choice.project.relative_to(self.people_root.resolve()).as_posix())
-                self.person_takes.setItemData(index, choice.label, Qt.ToolTipRole)
+                self.person_takes.setItemData(index, f'{choice.person_name} · 动作片段 {choice.number}（{frames}）', Qt.ToolTipRole)
                 if choice.project==self.project:self.person_takes.setCurrentIndex(index)
             self.person_takes.setVisible(len(takes)>1)
         finally:self.person_takes.blockSignals(False)
@@ -689,17 +705,17 @@ class PeopleWorkspace:
     def choose_person_color(self,ident):
         person=next((p for p in self.people_state['people'] if p['id']==ident),None) if self.people_state else self._single_actor
         if person is None:return
-        color=QColorDialog.getColor(QColor(person['color']),self,f"Color | {person['name']}")
+        color=QColorDialog.getColor(QColor(person['color']),self,f"颜色 | {person['name']}")
         if color.isValid():self.set_person_color(person['id'],color.name())
 
     def rename_person(self,ident):
         if self.busy:return
         person=next((p for p in self.people_state['people'] if p['id']==ident),None) if self.people_state else self._single_actor
         if person is None:return
-        text,ok=QInputDialog.getText(self,'Rename Person','Name:',text=person['name'])
+        text,ok=QInputDialog.getText(self,'重命名人物','名称：',text=person['name'])
         if not ok:return
         try:self.set_person_name(ident,text)
-        except (ValueError,OSError) as error:QMessageBox.warning(self,'Rename Person',str(error))
+        except (ValueError,OSError) as error:QMessageBox.warning(self,'重命名人物',str(error))
 
     def set_person_name(self,ident,name):
         from .person_names import validate_name
@@ -723,7 +739,7 @@ class PeopleWorkspace:
                 item=self.people_list.item(row)
                 if item.data(Qt.UserRole)==ident:
                     item.setText(name)
-                    item.setToolTip(tooltip_text(f"{name} | {person.get('observations',0)} observed frames\nCheck to extract and show; select to edit. Right-click to rename."))
+                    item.setToolTip(tooltip_text(f"{name} | {person.get('observations',0)} 帧检测到人物\n勾选可提取并显示，选中可编辑。右键可重命名。"))
         finally:self._people_syncing=False
         active=self.current_person()
         self.slider.person_name=active['name'] if active else None
@@ -740,7 +756,7 @@ class PeopleWorkspace:
 
     def set_person_color(self,ident,color):
         chosen=QColor(color)
-        if not chosen.isValid():raise ValueError('Invalid person color')
+        if not chosen.isValid():raise ValueError('人物颜色无效。')
         if self.people_state is None:
             if self._single_actor is not None and ident==1:
                 from .single_actor import save_preferences
@@ -767,7 +783,7 @@ class PeopleWorkspace:
         from .models import missing
         unavailable=missing('people')
         if unavailable:
-            self.status.setText('Prepare person detection models: '+', '.join(p.name for p in unavailable))
+            self.status.setText('请先准备人物检测模型：'+', '.join(p.name for p in unavailable))
             self.open_model_manager();return
         if self.people_root is not None and self.info is not None and self.video_readable:
             manifest=json.loads((self.people_root/'project.json').read_text(encoding='utf-8'))
@@ -791,14 +807,14 @@ class PeopleWorkspace:
         if self.video_view.frame is None or self.contact_saving:
             return
         if missing('sam31_people'):
-            self.status.setText('Prepare SAM 3.1 in Model Manager.')
+            self.status.setText('请在模型管理器中准备 SAM 3.1。')
             self.open_model_manager()
             return
         try:
             location()
         except RuntimeError as error:
             self.status.setText(str(error))
-            QMessageBox.information(self, 'SAM 3.1 Runtime', str(error))
+            QMessageBox.information(self, 'SAM 3.1 运行环境', str(error))
             return
         self.stop_playback()
         from .video import frame_time
@@ -810,7 +826,7 @@ class PeopleWorkspace:
         prompt = dialog.prompt.text().strip() or 'person'
         points = dialog.frame.points
         if points and not first <= mark_time < end:
-            self.status.setText('Seek to a frame inside the trim before marking people.')
+            self.status.setText('请将播放头移到裁剪范围内，再标记人物。')
             return
         self._sam31_prompt = prompt
         from .workflow_jobs import sam31_arguments
@@ -831,12 +847,12 @@ class PeopleWorkspace:
         if self.busy:return True
         selected=self.checked_people()
         if not selected:
-            self.status.setText('Check at least one person in the Track tab to extract motion.')
+            self.status.setText('请在“跟踪”选项卡中至少勾选一人，以提取动作。')
             return True
         from .models import missing
         unavailable=[model for stage in stages for model in ([] if self.model_choice.currentData()=='flowhmr' and stage=='flow_camera' and self.flow_sampling.currentData()==-1 else missing('flow_export' if self.model_choice.currentData()=='flowhmr' and stage in ('correct','export') else stage))]
         if unavailable:
-            self.status.setText('Prepare the required motion models first.');self.open_model_manager();return True
+            self.status.setText('请先准备所需的动作模型。');self.open_model_manager();return True
         root_manifest=json.loads((self.people_root/'project.json').read_text(encoding='utf-8'))
         first,end=self.processing_range()
         self._people_stages=[s for s in stages if s!='track']
@@ -876,7 +892,7 @@ class PeopleWorkspace:
         if found is not None:
             self._people_found_root=None
             self.load_project(found, keep_current_options=True)
-            self.status.setText(f'{self.people_list.count()} people found. Check people to extract; select a row to preview.')
+            self.status.setText(f'找到 {self.people_list.count()} 人。勾选人物以提取动作，选中一行可预览。')
         if not self._people_batch:return
         self._people_batch=False
         self._people_inference_jobs=[];self._people_post_jobs=[]
@@ -912,8 +928,8 @@ class PeopleWorkspace:
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     from .storage import path_error_message
                     source=None
-                    issue=TakeIssue('Prepare Preview', 'Saved take data could not be verified. '+path_error_message(error),
-                                    'Select the take and click Prepare Preview.')
+                    issue=TakeIssue('Prepare Preview', '无法验证已保存的动作片段。'+path_error_message(error),
+                                    '选择该片段，然后点击「准备预览」。')
                 if source is not None and validate_scene:
                     from .scene_export import context
                     try:
@@ -921,7 +937,7 @@ class PeopleWorkspace:
                     except (OSError,ValueError,KeyError) as error:
                         from .storage import path_error_message
                         issue=TakeIssue('Prepare Preview', path_error_message(error),
-                                        'Select the take and click Prepare Preview to rebuild the shared scene.')
+                                        '选择该片段，然后点击「准备预览」重新生成共享场景。')
                         source=None
                 choices.append(TakeChoice(person['id'],person['name'],number,len(takes),
                                           take['first'],take['end'],project,source,issue))
@@ -932,19 +948,20 @@ class PeopleWorkspace:
         if paths is None:
             people=self.checked_people() if self.people_state is not None else []
             if not people:
-                raise ValueError('Check a person in the Track tab to export their takes.')
+                raise ValueError('请在「跟踪」选项卡中勾选要导出片段的人物。')
             for person in people:
                 if not person.get('takes'):
-                    problems.append(f"{person['name']}\nReason: This person has no saved takes.\nWhat to do: Run Reconstruct 3D.")
+                    problems.append(f"{person['name']}\n原因：此人物没有已保存的动作片段。\n解决方法：点击「重建 3D 动作」。")
             choices=self.take_choices(people,validate_scene=True)
         else:
             paths=set(paths)
             if not paths:
-                raise ValueError('Choose at least one take to export.')
+                raise ValueError('请至少选择一个要导出的片段。')
             choices=self.take_choices(paths=paths,validate_scene=True)
             if {choice.project for choice in choices}!=paths:
-                raise ValueError('The selected takes changed. Open Choose takes and update the selection.')
-        problems.extend(choice.issue.report(choice.label) for choice in choices if choice.issue is not None)
+                raise ValueError('所选片段已发生变化。请打开「选择片段」并更新选择。')
+        from .source_export_dialog import _take_details
+        problems.extend(_take_details(choice) for choice in choices if choice.issue is not None)
         if problems:
             raise ValueError('\n\n'.join(problems))
         return choices
@@ -962,7 +979,7 @@ class PeopleWorkspace:
             if target is not None:
                 self.submit_fbx_exports([(choice.project,self.active_result,choice.source,target) for choice in files])
             return
-        folder=QFileDialog.getExistingDirectory(self,'Export Checked Takes')
+        folder=QFileDialog.getExistingDirectory(self,'导出已勾选的动作片段')
         if folder:
             copies=[]
             from .person_names import export_path

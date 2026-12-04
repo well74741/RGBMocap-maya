@@ -22,7 +22,7 @@ DEFAULT_SETTINGS = {
         'handflow': ('handflow_refine', None),
     }),
     'flow_options': ('FlowHMR', {
-        'camera_interval': ('flow_sampling', 'Camera / Sampling'),
+        'camera_interval': ('flow_sampling', '相机／采样'),
         'vggt_opt': ('flow_vggt_opt', None),
         'fast_sam': ('fast_sam', None),
         'sam_batch4': ('flow_batch4', None),
@@ -32,26 +32,26 @@ DEFAULT_SETTINGS = {
         'refine_camera_rotation': ('flowhmr_background', None),
     }),
     'exmr_options': ('ExMR', {
-        'static_camera': ('exmr_camera', 'Camera'),
+        'static_camera': ('exmr_camera', '相机'),
         'smoothing': ('exmr_smoothing', None),
         'refine_camera_rotation': ('exmr_background', None),
     }),
     'prompthmr_options': ('PromptHMR', {
-        'camera': ('prompthmr_camera', 'Camera'),
+        'camera': ('prompthmr_camera', '相机'),
         'interaction': ('prompthmr_interaction', None),
     }),
     'mamma_options': ('MAMMA', {
         'vggt_opt': ('mamma_vggt_opt', None),
     }),
-    'correction': ('Motion Correction', {
-        'mode': ('correction_mode', 'Correction Mode'),
-        'preset': ('correction_preset', 'Lock Preset'),
+    'correction': ('动作校正', {
+        'mode': ('correction_mode', '校正模式'),
+        'preset': ('correction_preset', '锁定强度'),
         'foot_lock': ('foot_lock', None),
         'hand_lock': ('hand_lock', None),
         'body_contact': ('body_contact', None),
     }),
-    'processing_options': ('Processing Resources', {
-        'resource_mode': ('compute_mode', 'Resource Mode'),
+    'processing_options': ('计算资源', {
+        'resource_mode': ('compute_mode', '资源模式'),
     }),
 }
 PROJECT_DEFAULT_GROUPS = ('flow_options', 'exmr_options', 'prompthmr_options', 'mamma_options', 'correction')
@@ -64,11 +64,10 @@ FLOW_DEFAULTS = dict(camera_interval=0, vggt_opt=DEFAULT_ENABLED, fast_sam=True,
 class DefaultSettingsDialog(QDialog):
     def __init__(self, parent, groups, *, reset):
         super().__init__(parent)
-        self.setWindowTitle('Reset Default Settings' if reset else 'Save Settings as Default')
-        prompt = ('Restore the built-in starting settings?' if reset else
-                  'Save these options as your starting settings?')
-        scope = ('These values apply the next time you open a video or launch the app. '
-                 'The current video keeps its settings.')
+        self.setWindowTitle('恢复默认设置' if reset else '保存为默认设置')
+        prompt = ('恢复软件内置的初始设置？' if reset else
+                  '将这些选项保存为初始设置？')
+        scope = ('下次打开视频或启动软件时生效，当前视频保留现有设置。')
         layout = QVBoxLayout(self)
         for text in (prompt, scope):
             label = QLabel(text)
@@ -76,8 +75,8 @@ class DefaultSettingsDialog(QDialog):
             layout.addWidget(label)
 
         values = QTreeWidget()
-        values.setHeaderLabels(('Setting', 'Built-in Value' if reset else 'Value to Save'))
-        values.setAccessibleName('Starting settings and values')
+        values.setHeaderLabels(('设置项', '内置值' if reset else '待保存值'))
+        values.setAccessibleName('初始设置和取值')
         values.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         values.setRootIsDecorated(False)
         values.setItemsExpandable(False)
@@ -155,7 +154,7 @@ class ModelWorkspace:
                 return None
             value = value == 'global'
         if type(value) is bool:
-            return 'On' if value else 'Off'
+            return '开启' if value else '关闭'
         return None
 
     def confirm_default_settings(self, settings, *, reset):
@@ -165,9 +164,9 @@ class ModelWorkspace:
             for key, (name, label) in fields.items():
                 control = getattr(self, name)
                 value = self.default_option_text(control, key, settings[group][key])
-                rows.append((label if label is not None else control.text(), value or 'Unavailable'))
+                rows.append((label if label is not None else control.text(), value or '不可用'))
             groups.append((title, rows))
-        groups.append(('Face Tracking', [(self.track_face.text(), 'On' if settings['track_face'] else 'Off')]))
+        groups.append(('面部跟踪', [(self.track_face.text(), '开启' if settings['track_face'] else '关闭')]))
         return DefaultSettingsDialog(self, groups, reset=reset).exec() == QDialog.DialogCode.Accepted
 
     def save_default_settings(self):
@@ -193,10 +192,10 @@ class ModelWorkspace:
         try:
             update({DEFAULTS: value})
         except (OSError, ValueError) as error:
-            self.status.setText('Could not save default settings. See Console.')
+            self.status.setText('未能保存默认设置。请查看控制台。')
             self.log.append('Cannot save default settings: ' + str(error))
             return
-        self.status.setText('Default settings saved for new videos.')
+        self.status.setText('已保存新视频的默认设置。')
         self.log.append('Default settings saved. New videos, the next start and models a project has no settings for use them.')
 
     def reset_default_settings(self):
@@ -216,11 +215,11 @@ class ModelWorkspace:
         try:
             update({DEFAULTS: None})
         except (OSError, ValueError) as error:
-            self.status.setText('Could not reset default settings. See Console.')
+            self.status.setText('未能恢复默认设置。请查看控制台。')
             self.log.append('Cannot reset default settings: ' + str(error))
             return
         self._reset_starting_settings = True
-        self.status.setText('Default settings reset for new videos.')
+        self.status.setText('已恢复新视频的默认设置。')
         self.log.append('Default settings reset. New videos and the next start use the built-in settings.')
 
     def default_groups(self):
@@ -370,7 +369,7 @@ class ModelWorkspace:
             record(root)
             return True
         except (OSError,ValueError,KeyError) as error:
-            self.status.setText('Cannot open project: '+str(error));return False
+            self.status.setText('无法打开项目：'+str(error));return False
 
     def switch_workspace_model(self,model,opening=False,*,fps_mode=None):
         root=self.workspace_root
@@ -411,9 +410,9 @@ class ModelWorkspace:
                     elif opening or (model=='mamma' and state.get('mamma_inputs') and not self.mamma_inputs):
                         self.open_workspace_video(state)
                     self.set_motion_fps(mode)
-                    timing=' at Original FPS' if mode=='original' else ''
-                    self.status.setText('MAMMA inputs loaded. Prepare its runtime and models in Model Manager, then Reconstruct 3D.' if model=='mamma' else
-                        f'{self.model_choice.currentText()} has no matching saved motion{timing}. Use Reconstruct 3D.')
+                    timing='（源帧率）' if mode=='original' else ''
+                    self.status.setText('MAMMA 输入已加载。请先在模型管理器准备运行环境和模型，再重建 3D 动作。' if model=='mamma' else
+                        f'{self.model_choice.currentText()} 未找到匹配的已保存动作{timing}。请重建 3D 动作。')
             finally:self._workspace_loading=False
             workspace.set_active(root,model,target if (target/'project.json').is_file() else None,view,fps_mode=mode)
             self.restore_workspace_view(view)
@@ -424,7 +423,7 @@ class ModelWorkspace:
             self.model_choice.blockSignals(True)
             self.model_choice.setCurrentIndex(self.model_choice.findData(self._selected_tool))
             self.model_choice.blockSignals(False)
-            self.status.setText('Cannot switch model: '+str(error));return False
+            self.status.setText('无法切换模型：'+str(error));return False
 
     def open_workspace_video(self,state,*,prefer_source=False):
         self._rife_source_fps = float(state.get('source', {}).get('fps') or 0)
@@ -446,8 +445,8 @@ class ModelWorkspace:
             self.source_offset,self.source_end=data['start'],data['end']
             self.slider.set_media(fps);self.slider.setRange(0,data['frames']-1);self.slider.reset_trim()
             self.video_view.open(select_preview(reference),(data['width'],data['height']))
-            self.filename.setText(self.workspace_root.name+' · No saved motion for the selected model')
-            self.fps_label.setText(f'Source {fps:.2f} fps')
+            self.filename.setText(self.workspace_root.name+' · 所选模型没有已保存的动作')
+            self.fps_label.setText(f'源视频 {fps:.2f} 帧/秒')
         else:
             self.info=None;self.source_offset=float(state.get('time_offset',0.))
             self.source_end=self.source_offset+state['source']['duration']

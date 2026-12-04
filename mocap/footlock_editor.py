@@ -7,8 +7,14 @@ from .theme import is_light_theme, theme_color, ui_px
 from .foot_contacts import BODY_COLORS, BODY_TRACKS, FOOT_COLORS, normalize_track
 CONTACT_COLORS=(*FOOT_COLORS,"#79a9db","#bf8dcf")
 FIXED_CONTACT_ROWS=len(CONTACT_COLORS)
-BODY_SUMMARY_LABEL='Body'
-CONTACT_LABELS=("L foot","R foot","L hand","R hand",*(label for _,_,label in BODY_TRACKS))
+BODY_SUMMARY_LABEL='身体'
+BODY_CONTACT_LABELS={
+    'L knee':'左膝', 'R knee':'右膝', 'L shin':'左小腿', 'R shin':'右小腿',
+    'L thigh / seat':'左大腿／臀部', 'R thigh / seat':'右大腿／臀部',
+    'L elbow':'左肘', 'R elbow':'右肘', 'L shoulder':'左肩', 'R shoulder':'右肩',
+    'Pelvis':'骨盆', 'Head':'头部',
+}
+CONTACT_LABELS=('左脚','右脚','左手','右手',*(BODY_CONTACT_LABELS.get(label,label) for _,_,label in BODY_TRACKS))
 
 
 class FootLockEditor:
@@ -29,12 +35,12 @@ class FootLockEditor:
         self.contact_track_enabled=(True,)*4+(False,)*len(BODY_TRACKS)
         self.object_contact_bounds=None
         self.contacts_toggle=QToolButton(self)
-        self.contacts_toggle.setAccessibleName('Body contact tracks')
+        self.contacts_toggle.setAccessibleName('身体接触轨道')
         self.contacts_toggle.setCheckable(True)
         self.contacts_toggle.setAutoRaise(True)
         self.contacts_toggle.toggled.connect(self._toggle_contacts)
         self.contact_scroll=QScrollBar(Qt.Vertical,self)
-        self.contact_scroll.setAccessibleName('Scroll body contact tracks')
+        self.contact_scroll.setAccessibleName('滚动身体接触轨道')
         self.contact_scroll.valueChanged.connect(self.update)
 
     def _toggle_contacts(self, expanded):
@@ -50,7 +56,7 @@ class FootLockEditor:
         supported=getattr(self,'contacts_supported',True) and self.object_contact_bounds is None
         self.contacts_toggle.setVisible(supported)
         self.contacts_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.contacts_toggle.setToolTip('Collapse body contact tracks' if expanded else 'Expand body contact tracks')
+        self.contacts_toggle.setToolTip('折叠身体接触轨道' if expanded else '展开身体接触轨道')
         toggle_x=ui_px(12)+self.fontMetrics().horizontalAdvance(BODY_SUMMARY_LABEL)
         self.contacts_toggle.setGeometry(toggle_x,self.contact_summary_y(),ui_px(22),self.TRACK_HEIGHT)
         y=self.contact_detail_y()
@@ -323,14 +329,14 @@ class FootLockEditor:
         self._selected_contact=(foot,index) if index is not None else None
         self.update()
         menu=QMenu(self)
-        menu.addAction('Add Contact Here',lambda:self.add_contact(foot,min(self.maximum(),self._edge_position(event))))
-        noun='Contact' if self.object_contact_bounds is not None else 'Lock'
-        remove=menu.addAction(f'Delete Selected {noun}',self.delete_contact);remove.setEnabled(self._selected_contact is not None)
+        menu.addAction('在此添加接触',lambda:self.add_contact(foot,min(self.maximum(),self._edge_position(event))))
+        noun='接触' if self.object_contact_bounds is not None else '锁定'
+        remove=menu.addAction(f'删除所选{noun}',self.delete_contact);remove.setEnabled(self._selected_contact is not None)
         menu.addSeparator()
-        undo=menu.addAction('Undo',self.undo_contact);undo.setEnabled(bool(self._undo_contacts))
-        redo=menu.addAction('Redo',self.redo_contact);redo.setEnabled(bool(self._redo_contacts))
-        menu.addSeparator();menu.addAction('Reset This Track to Automatic',lambda:self.reset_contact_foot(foot))
-        menu.addAction(f'Reset All {noun}s to Automatic',self.contacts_reset.emit)
+        undo=menu.addAction('撤销',self.undo_contact);undo.setEnabled(bool(self._undo_contacts))
+        redo=menu.addAction('重做',self.redo_contact);redo.setEnabled(bool(self._redo_contacts))
+        menu.addSeparator();menu.addAction('将此轨道恢复为自动',lambda:self.reset_contact_foot(foot))
+        menu.addAction(f'将所有{noun}恢复为自动',self.contacts_reset.emit)
         menu.exec(event.globalPos());menu.deleteLater()
 
     def _interval_rect(self,y,interval):
@@ -363,7 +369,7 @@ class FootLockEditor:
                     start,end=track[index]
                     if is_light_theme():p.setPen(QColor('#333e48'))
                     p.drawText(rect,Qt.AlignCenter,f'{start+1}–{end}' if self._selected_contact==(foot,index) else
-                               ('Contact' if self.object_contact_bounds is not None else 'Lock'))
+                               ('接触' if self.object_contact_bounds is not None else '锁定'))
         p.restore()
 
     def paint_contact_tracks(self,p):
@@ -395,8 +401,8 @@ class FootLockEditor:
             enabled=self._row_enabled(foot)
             if not enabled or not self.contacts_available:
                 p.setPen(QColor(theme_color('#777777')))
-                message='Disabled' if not enabled else ('No reconstructed person or matching clip interval' if
-                    self.object_contact_bounds is not None else 'Apply Correction to generate locks')
+                message='已禁用' if not enabled else ('没有已重建的人物或匹配的片段区间' if
+                    self.object_contact_bounds is not None else '点击「应用校正」生成接触锁定')
                 p.drawText(QRectF(self.LEFT+8,y,max(0,self.width()-self.LEFT-25),self.TRACK_HEIGHT),Qt.AlignVCenter,message)
                 continue
             color=CONTACT_COLORS[foot] if foot<FIXED_CONTACT_ROWS else theme_color(*BODY_COLORS)

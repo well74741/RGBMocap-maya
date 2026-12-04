@@ -115,7 +115,7 @@ class TimelinePlaybackTests(unittest.TestCase):
         self.tick(5)
         self.assertEqual(w.slider.value(), 8)
         self.assertFalse(w.timer.isActive())
-        self.assertEqual(w.play_button.accessibleName(), 'Play')
+        self.assertEqual(w.play_button.accessibleName(), '播放')
         w.preview_audio.pause.assert_called_once()
         w.play_button.click()
         self.assertEqual(w.slider.value(), 3)

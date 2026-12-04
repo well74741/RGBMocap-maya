@@ -2,6 +2,7 @@ from __future__ import annotations
 from .tooltips import tooltip_text
 from .ui_refresh import batch_readiness
 from .validation_snapshot import read_only_checks
+from .zh_cn import download_help, model_name
 
 import json
 import codecs
@@ -28,20 +29,20 @@ from .timeline import TimelineSlider
 from .preview_data import PreviewDataLoader, project_signature
 from .motion_tools import MOTION_TOOLS, selected_export, RESULTS, result_kind, result_options, result_is_current, base_result, body_result, has_handflow
 
-STAGES = {"prepare": "Prepare Video", "track": "Track Actor", "pva": "Analyze 2D", "gvhmr": "Initial 3D Reconstruction", "refine": "Refine Motion", "export": "Export", "download": "Model Manager", "diagnose": "Check System"}
+STAGES = {"prepare": '准备视频', "track": '跟踪人物', "pva": '分析二维特征', "gvhmr": '初始 3D 重建', "refine": '细化动作', "export": '导出', "download": '模型管理器', "diagnose": '检查系统'}
 
 from .theme import STYLE
-STAGES["mesh"] = "Prepare SMPL-X Mesh"
-STAGES['rig']='Prepare Bone Preview'
-STAGES['save_fbx']='Save FBX'
-STAGES['object_fbx']='Export Object FBX'
-STAGES['stream_reference']='Export Live Link Reference Rig'
-STAGES['copy_bvh']='Save BVH'
-STAGES['save_blend']='Save Blender Project'
-STAGES['save_blend_scene']='Save MAMMA Blender Scene'
-STAGES["footmr"] = "Refine Ankles / FootMR"
-STAGES["handflow"] = "Infer Fingers / HandFlow"
-STAGES['correct'] = 'Motion Correction'
+STAGES["mesh"] = '准备 SMPL-X 网格'
+STAGES['rig']='准备骨架预览'
+STAGES['save_fbx']='保存 FBX'
+STAGES['object_fbx']='导出物体 FBX'
+STAGES['stream_reference']='导出 Live Link 参考骨架'
+STAGES['copy_bvh']='保存 BVH'
+STAGES['save_blend']='保存 Blender 项目'
+STAGES['save_blend_scene']='保存 MAMMA Blender 场景'
+STAGES["footmr"] = '脚踝细化／FootMR'
+STAGES["handflow"] = '手指动作／HandFlow'
+STAGES['correct'] = '动作校正'
 from .workspace_ui import build_workspace
 from .theme import set_appearance_style, theme_color, themed_colors, ui_px
 from .people_ui import PeopleWorkspace
@@ -49,22 +50,22 @@ from .face_ui import FaceWorkspace
 from .stream_ui import StreamWorkspace
 from .project_save_ui import ProjectSaving
 from .project_workspace_ui import ModelWorkspace
-STAGES.update(mamma_prepare='Prepare Multi-view Videos',mamma_masks='MAMMA Person Masks',mamma_landmarks='MAMMA Surface Landmarks',mamma_camera='MAMMA Cameras',mamma_fit='MAMMA 3D Fit',mamma_publish='MAMMA Motion Correction and Preview')
-STAGES.update(prompthmr_prepare='Prepare PromptHMR Video',prompthmr_track='PromptHMR People and Masks',prompthmr_pose='PromptHMR Camera, Keypoints and Motion',prompthmr_world='PromptHMR Shared World and Post-optimization',prompthmr_publish='PromptHMR Motion Correction and Preview')
+STAGES.update(mamma_prepare='准备多视角视频',mamma_masks='MAMMA 人物遮罩',mamma_landmarks='MAMMA 表面标记点',mamma_camera='MAMMA 相机',mamma_fit='MAMMA 3D 拟合',mamma_publish='MAMMA 动作校正和预览')
+STAGES.update(prompthmr_prepare='准备 PromptHMR 视频',prompthmr_track='PromptHMR 人物和遮罩',prompthmr_pose='PromptHMR 相机、关键点和动作',prompthmr_world='PromptHMR 世界空间及后处理',prompthmr_publish='PromptHMR 动作校正和预览')
 from .gemx_ui import GemXWorkspace
 from .first_person.workspace import FirstPersonWorkspace
-STAGES.update(flow_vidihand_camera='Estimate First-Person Camera',vidihand_track='Track Both Hands / ViDiHand2',
-              vidihand_refit='Apply First-Person Camera Tilt',
-              vidihand_publish='Prepare First-Person Hand and Head Bones',
-              vidihand_arms='Estimate First-Person Arms')
-STAGES['gemx_reconstruct']='Reconstruct Native SOMA / GEM-X'
-STAGES['gemx_correct']='Motion Correction / GEM-X'
-STAGES['save_project']='Save Project As'
-STAGES.update(people='Find People',sam31_people='Find People with SAM 3.1',person='Prepare Person Motion',face_track='Track Face')
-STAGES.update(flow_camera='Estimate Scene Camera / VGGT-Omega', flow_features='Extract Body and Hand Features / SAM', flowhmr='Reconstruct Motion / FlowHMR', flow_export='Prepare FlowHMR Preview and FBX', import_model='Import Model')
-STAGES.update(exmr_preprocess='ExMR Body, Hand and Foot Keypoints',exmr_features='ExMR Body and Hand Features',exmr='Reconstruct Motion / ExMR')
+STAGES.update(flow_vidihand_camera='估算第一人称相机',vidihand_track='跟踪双手／ViDiHand2',
+              vidihand_refit='应用第一人称相机倾斜',
+              vidihand_publish='准备第一人称手部和头部骨架',
+              vidihand_arms='估算第一人称手臂')
+STAGES['gemx_reconstruct']='重建原生 SOMA／GEM-X'
+STAGES['gemx_correct']='动作校正／GEM-X'
+STAGES['save_project']='项目另存为'
+STAGES.update(people='查找人物',sam31_people='用 SAM 3.1 查找人物',person='准备人物动作',face_track='跟踪面部')
+STAGES.update(flow_camera='估算场景相机／VGGT-Omega', flow_features='提取身体和手部特征／SAM', flowhmr='重建动作／FlowHMR', flow_export='准备 FlowHMR 预览和 FBX', import_model='导入模型')
+STAGES.update(exmr_preprocess='ExMR 身体、手脚关键点',exmr_features='ExMR 身体和手部特征',exmr='重建动作／ExMR')
 
-STAGES.update(flow_batch='Process FlowHMR Motion',exmr_batch='Process ExMR Motion',gvhmr_batch='GVHMR Multi-person',features='GVHMR Image Observations')
+STAGES.update(flow_batch='处理 FlowHMR 动作',exmr_batch='处理 ExMR 动作',gvhmr_batch='GVHMR 多人物',features='GVHMR 图像观测')
 
 class ModelDownloadDialog(QDialog):
     """Readable, selectable provider instructions with bounded scrolling."""
@@ -72,8 +73,8 @@ class ModelDownloadDialog(QDialog):
         super().__init__(parent)
         self.manager = manager
         self.model_key = key
-        from .models import BY_KEY, manual_download_page, manual_instructions_html
-        self.setWindowTitle(BY_KEY[key].name + " - Manual Download")
+        from .models import BY_KEY, manual_download_page
+        self.setWindowTitle(model_name(BY_KEY[key]) + ' - 手动下载')
         self.setMinimumSize(360, 260)
         area = self.screen().availableGeometry()
         self.resize(min(680, max(360, area.width() - 80)),
@@ -87,7 +88,7 @@ class ModelDownloadDialog(QDialog):
         self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.browser.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.browser.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        self.browser.setHtml(manual_instructions_html(key))
+        self.browser.setHtml(download_help(key))
         self.browser.anchorClicked.connect(QDesktopServices.openUrl)
         layout.addWidget(self.browser)
         self.import_status = QLabel()
@@ -96,16 +97,16 @@ class ModelDownloadDialog(QDialog):
         self.import_status.hide()
         layout.addWidget(self.import_status)
         actions = QHBoxLayout(); actions.addStretch()
-        self.website = QPushButton("Open Download Page")
-        self.website.setToolTip('Open the model provider website in your browser.')
+        self.website = QPushButton('打开下载页面')
+        self.website.setToolTip('在浏览器中打开模型提供方网站。')
         self.website.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(manual_download_page(key))))
         actions.addWidget(self.website)
-        self.import_file = QPushButton("Import...")
-        self.import_file.setToolTip('Select the downloaded model file to check and import it. These instructions stay open.')
+        self.import_file = QPushButton('导入…')
+        self.import_file.setToolTip('选择下载后的模型文件，校验并导入。本窗口会保持打开。')
         self.import_file.clicked.connect(self.import_download)
         actions.addWidget(self.import_file)
-        close = QPushButton("Close"); close.clicked.connect(self.accept)
-        close.setToolTip('Close these download instructions.')
+        close = QPushButton('关闭'); close.clicked.connect(self.accept)
+        close.setToolTip('关闭此下载说明。')
         actions.addWidget(close); layout.addLayout(actions)
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(100)
@@ -152,14 +153,14 @@ class ModelsDialog(QDialog):
         self.window = window
         self.catalog = workflow_catalog()
         self.consumers = model_consumers(self.catalog)
-        self.setWindowTitle("Model Manager")
+        self.setWindowTitle('模型管理器')
         self.resize(1130, min(645, max(420, self.screen().availableGeometry().height() - 80)))
         layout = QVBoxLayout(self)
         self.tab_bar = QTabBar()
         self.tab_bar.setObjectName('modelManagerTabs')
         self.tab_bar.setExpanding(False)
         for key in ('installed', *sorted(self.catalog, key=workflow_name)):
-            index = self.tab_bar.addTab('Installed Models' if key == 'installed' else workflow_name(key))
+            index = self.tab_bar.addTab('已安装模型' if key == 'installed' else workflow_name(key))
             self.tab_bar.setTabData(index, key)
             if key == (tool_key or window.model_choice.currentData()):
                 self.tab_bar.setCurrentIndex(index)
@@ -170,13 +171,13 @@ class ModelsDialog(QDialog):
         filter_layout = QHBoxLayout(self.installed_filters)
         filter_layout.setContentsMargins(0, 0, 0, 0)
         self.workflow_filter = QComboBox()
-        self.workflow_filter.addItem('All workflows', '')
+        self.workflow_filter.addItem('全部工作流', '')
         for key in sorted(self.catalog, key=workflow_name):
             self.workflow_filter.addItem(workflow_name(key), key)
-        filter_layout.addWidget(QLabel('Workflow'))
+        filter_layout.addWidget(QLabel('工作流'))
         filter_layout.addWidget(self.workflow_filter)
-        self.dedicated_only = QCheckBox('Dedicated only')
-        self.dedicated_only.setToolTip('Show models used by exactly one workflow.')
+        self.dedicated_only = QCheckBox('只显示专用模型')
+        self.dedicated_only.setToolTip('仅显示由单个工作流使用的模型。')
         filter_layout.addWidget(self.dedicated_only)
         filter_layout.addStretch()
         self.storage_total = QLabel()
@@ -196,34 +197,34 @@ class ModelsDialog(QDialog):
         self.task_status.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         set_appearance_style(self.task_status,
             'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:4px; }')
-        self.task_status.setPlainText("Ready to download or import models.")
+        self.task_status.setPlainText('可下载公开权重，或导入已有的模型文件。')
         layout.addWidget(self.task_status)
         self.task_progress = QProgressBar()
         self.task_progress.setTextVisible(False)
         self.task_progress.setRange(0, 100); self.task_progress.setValue(0)
         layout.addWidget(self.task_progress)
         actions = QHBoxLayout()
-        self.cancel_task = QPushButton("Cancel")
-        self.cancel_task.setToolTip('Stop the current download or import queue. Completed files are kept.')
+        self.cancel_task = QPushButton('取消')
+        self.cancel_task.setToolTip('停止下载或导入队列，保留已完成的文件。')
         self.cancel_task.setEnabled(False)
         self.cancel_task.clicked.connect(self.cancel_model_job)
         actions.addWidget(self.cancel_task)
         actions.addStretch()
-        self.download_all = QPushButton("Download All")
+        self.download_all = QPushButton('下载全部公开权重')
         self.download_all.setToolTip(tooltip_text(
-            "Download missing public model files. Files requiring registration must be downloaded manually and imported. Completed downloads are kept if you cancel or retry."))
+            '下载当前工作流缺失的公开模型。失败时停止队列，后续项未尝试；可逐项下载。需授权的文件必须手动导入。'))
         self.download_all.clicked.connect(self.start_download_all)
         actions.addWidget(self.download_all)
-        self.remove_button = QPushButton('Delete Selected...')
-        self.remove_button.setToolTip('Select installed model rows to review and confirm their removal.')
+        self.remove_button = QPushButton('删除选中项…')
+        self.remove_button.setToolTip('选择已安装的模型，查看影响并确认后删除。')
         self.remove_button.clicked.connect(self.confirm_removal)
         actions.addWidget(self.remove_button)
-        close = QPushButton("Close")
-        close.setToolTip(tooltip_text("Close Model Manager. Any running download or import continues in the main workspace."))
+        close = QPushButton('关闭')
+        close.setToolTip(tooltip_text('关闭模型管理器。正在下载或导入的任务会在主窗口继续执行。'))
         close.clicked.connect(self.accept); actions.addWidget(close)
         layout.addLayout(actions)
         self._batch_total = 0
-        self._observing_setup = False
+        self._observing_setup = getattr(window, 'current_stage', None) in ('download', 'import_model')
         self._row_state = None
         self._status_state = None
         self.status_timer = QTimer(self)
@@ -249,14 +250,14 @@ class ModelsDialog(QDialog):
         self.table.setRowCount(0)
         if self.inventory_tab:
             self.models = []
-            headers = ['Model', 'File', 'Used by', 'Status', 'Size']
+            headers = ['模型', '文件', '使用范围', '状态', '大小']
             widths = (280, 190, 310, 140)
         else:
             self.tool = MOTION_TOOLS[key]
             self.models = sorted((model for model in MODELS_LIST if model.key in self.catalog[key]),
                                  key=lambda model: not bool(model.drive_id or model.download_url))
             self.add_workflow_panel(key)
-            headers = ['Model', 'Used by', 'Status', 'Action']
+            headers = ['模型', '使用范围', '状态', '操作']
             widths = (285, 255, 85)
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
@@ -281,30 +282,28 @@ class ModelsDialog(QDialog):
             except (OSError, RuntimeError, ValueError) as error:
                 text = str(error)
             else:
-                text = 'GEM-X runtime is ready.'
-            note = QLabel(themed_colors(text + ' Review the upstream terms before downloading. '
+                text = 'GEM-X 运行环境已就绪。'
+            note = QLabel(themed_colors(text + ' 下载前请阅读提供方的条款。'
                 '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/GEM-X">GEM-X</a> · '
                 '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/SOMA-X">SOMA-X</a> · '
-                '<a style="color:#8ed2ff" href="https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose">Detector</a>'))
+                '<a style="color:#8ed2ff" href="https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose">检测器</a>'))
             note.setWordWrap(True)
             note.setOpenExternalLinks(True)
             self.workflow_panel.addWidget(note)
         elif key == 'vidihand2':
             note = QLabel(
-                'Download both ViDiHand2 checkpoints or import them. Import MANO Right from the official MANO archive. '
-                'VGGT-Omega is needed for Automatic / Moving camera mode. '
-                'The separate ViDiHand2 runtime can also use existing checkpoints in its own folder.')
+                '下载或导入两个 ViDiHand2 权重，并从官方压缩包导入 MANO 右手模型。'
+                '自动或移动相机模式需要 VGGT-Omega；也可复用独立 ViDiHand2 环境中的权重。')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
         from .sam31_runtime import SUPPORTED
         if key in SUPPORTED:
-            note = QLabel('SAM 3.1 is optional. Run Setup_SAM31.cmd with RGB MoCap closed before using it.')
+            note = QLabel('SAM 3.1 为可选组件。使用前请关闭 RGB MoCap 并运行 Setup_SAM31.cmd。')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
         if key == 'flowhmr':
-            note = QLabel('MoSE3 is optional for Track Object. Close RGB MoCap and run Setup_MoSE3.cmd '
-                          'to install the source for ExMR Python. Auto Download handles both model files. '
-                          'Review the CC BY-NC 4.0 weight terms before downloading.')
+            note = QLabel('MoSE3 是可选的物体跟踪组件。先退出 RGB MoCap，再运行 Setup_MoSE3.cmd。'
+                          '自动下载会处理两份文件，请先了解权重的 CC BY-NC 4.0 条款。')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
 
@@ -312,8 +311,8 @@ class ModelsDialog(QDialog):
         from .model_manager import workflow_name
         names = ', '.join(map(workflow_name, self.consumers[key]))
         if len(self.consumers[key]) > 1:
-            return f'Shared: {names}'
-        return f'Dedicated: {names}' if names else 'Other registered model'
+            return f'共用：{names}'
+        return f'专用：{names}' if names else '其他已登记模型'
 
     @staticmethod
     def inspect_model_files(model):
@@ -339,26 +338,26 @@ class ModelsDialog(QDialog):
             consumers = self.consumers[model.key]
             if (key and key not in consumers) or (self.dedicated_only.isChecked() and len(consumers) != 1):
                 continue
-            status = 'Protected'
+            status = '受保护'
             if files and all(item is not None for item in files):
                 self.removable.add(model.key)
-                status = 'Ready' if ready(model) else 'Needs verification'
+                status = '就绪' if ready(model) else '待校验'
             rows.append((model, status, physical_bytes(files) if files else None))
         self.table.setRowCount(len(rows))
         for index, (model, status, size) in enumerate(rows):
-            for column, text in enumerate((model.name, model.path.name, self.usage_text(model.key), status)):
+            for column, text in enumerate((model_name(model), model.path.name, self.usage_text(model.key), status)):
                 item = QTableWidgetItem(text)
                 item.setToolTip(str(model.path) if column < 2 else text)
                 item.setData(Qt.UserRole, model.key)
                 self.table.setItem(index, column, item)
-            item = ModelSizeItem(file_size(size) if size is not None else 'Unknown')
+            item = ModelSizeItem(file_size(size) if size is not None else '未知')
             item.setData(Qt.UserRole, -1 if size is None else size)
             self.table.setItem(index, 4, item)
             if model.key in selected:
                 for column in range(self.table.columnCount()):
                     self.table.item(index, column).setSelected(True)
         self.table.setSortingEnabled(True)
-        self.storage_total.setText(f'Total known model files: {file_size(physical_bytes(all_files))}')
+        self.storage_total.setText(f'已知模型文件总大小：{file_size(physical_bytes(all_files))}')
         self.sync_delete_button()
 
     def selected_models(self):
@@ -384,20 +383,19 @@ class ModelsDialog(QDialog):
             shared = [key for key in keys if len(self.consumers[key]) > 1]
             names = sorted({workflow_name(workflow) for key in keys for workflow in self.consumers[key]})
             models = [BY_KEY[key] for key in sorted(keys)]
-            summary = ', '.join(model.name for model in models[:3])
+            summary = ', '.join(model_name(model) for model in models[:3])
             if len(models) > 3:
-                summary += f', and {len(models) - 3} more'
-            dialog = QMessageBox(QMessageBox.Warning, 'Delete installed models?', '', QMessageBox.Cancel, self)
+                summary += f' 等 {len(models)} 项'
+            dialog = QMessageBox(QMessageBox.Warning, '删除已安装的模型？', '', QMessageBox.Cancel, self)
             dialog.setTextFormat(Qt.PlainText)
-            warning = 'Shared models will be removed for all listed workflows.\n' if shared else ''
-            dialog.setText(f'Delete {summary}?\n\n' + warning
-                           + 'Affected workflows: ' + (', '.join(names) or 'Other registered model') + '\n'
-                           + 'Estimated disk space reclaimed: ' + file_size(physical_bytes(plan, reclaim=True)))
-            dialog.setInformativeText('Re-download or import these models from their workflow tabs when needed. '
-                                      'Reconstruction and some exports may require them again.')
-            details = [f'{model.name} — {self.usage_text(model.key)}' for model in models]
+            warning = '删除共用模型会影响下列工作流。\n' if shared else ''
+            dialog.setText(f'确定删除 {summary}？\n\n' + warning
+                           + '受影响的工作流：' + (', '.join(names) or '其他已登记模型') + '\n'
+                           + '可释放的预计空间：' + file_size(physical_bytes(plan, reclaim=True)))
+            dialog.setInformativeText('重建和部分导出可能需要这些模型。需要时，可在对应的工作流中重新下载或导入。')
+            details = [f'{model_name(model)} — {self.usage_text(model.key)}' for model in models]
             dialog.setDetailedText('\n'.join((*details, '', *(str(item.path) for item in plan))))
-            remove = dialog.addButton('Delete Models', QMessageBox.DestructiveRole)
+            remove = dialog.addButton('删除模型', QMessageBox.DestructiveRole)
             dialog.setDefaultButton(QMessageBox.Cancel)
             dialog.setEscapeButton(QMessageBox.Cancel)
             dialog.exec()
@@ -405,7 +403,7 @@ class ModelsDialog(QDialog):
                 return
             remove_models(keys, plan)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
-            QMessageBox.warning(self, 'Model removal', str(error))
+            QMessageBox.warning(self, '删除模型失败', str(error))
         self.window.update_readiness()
         self.refresh()
 
@@ -418,16 +416,17 @@ class ModelsDialog(QDialog):
         self.removable = set()
         from .models import BY_KEY
         for i, model in enumerate(self.models):
-            name = model.name + (" (Optional: HTD / 2D)" if self.tool.key == "gvhmr" and model.key == "pva" else "")
+            name = model_name(model) + ('（可选：HTD／二维分析）' if self.tool.key == "gvhmr" and model.key == "pva" else "")
             if self.tool.key == "vidihand2" and model.key == "flow_vggt":
-                name += " (Automatic / Moving)"
+                name += '（自动／移动相机）'
             available = ready(model)
             if model.key == 'mose3':
                 available = available and ready(BY_KEY['mose3_config'])
             files = self.inspect_model_files(model)
             if files and all(item is not None for item in files):
                 self.removable.add(model.key)
-            for column, text in ((0, name), (1, self.usage_text(model.key)), (2, "Ready" if available else "Missing")):
+            status = '就绪' if available else ('缺失' if model.drive_id or model.download_url else '需手动导入')
+            for column, text in ((0, name), (1, self.usage_text(model.key)), (2, status)):
                 item = self.table.item(i, column)
                 if item is None:
                     item = QTableWidgetItem(); self.table.setItem(i, column, item)
@@ -443,16 +442,16 @@ class ModelsDialog(QDialog):
                 row = QHBoxLayout(cell); row.setContentsMargins(0, 0, 0, 0)
                 cell.automatic = None
                 if model.drive_id or model.download_url:
-                    cell.automatic = QPushButton("Auto Download")
-                    cell.automatic.setToolTip(tooltip_text("Download this file automatically. If it fails, use Manual Download or Import an existing copy."))
+                    cell.automatic = QPushButton('自动下载')
+                    cell.automatic.setToolTip(tooltip_text('自动下载该文件。若失败，请手动下载或导入已有的文件。'))
                     cell.automatic.clicked.connect(lambda checked=False, key=model.key: self.start_download(key))
                     row.addWidget(cell.automatic)
-                cell.manual = QPushButton("Manual Download...")
-                cell.manual.setToolTip(tooltip_text("Show download links and instructions. Download in your browser, then use Import in the instructions or this row."))
+                cell.manual = QPushButton('手动下载…')
+                cell.manual.setToolTip(tooltip_text('查看下载链接和说明。用浏览器下载后，点「导入」校验文件。'))
                 cell.manual.clicked.connect(lambda checked=False, key=model.key: self.manual_setup(key))
                 row.addWidget(cell.manual)
-                cell.local = QPushButton("Import...")
-                cell.local.setToolTip(tooltip_text("Choose a model file you already downloaded. The app checks it before replacing any existing file."))
+                cell.local = QPushButton('导入…')
+                cell.local.setToolTip(tooltip_text('选择已下载的模型文件，校验通过后才替换旧文件。'))
                 cell.local.clicked.connect(lambda checked=False, key=model.key: self.import_local_model(key))
                 row.addWidget(cell.local)
                 self.table.setCellWidget(i, 3, cell)
@@ -472,7 +471,7 @@ class ModelsDialog(QDialog):
                 if recover_removal():
                     self.window.update_readiness()
             except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
-                QMessageBox.warning(self, 'Model removal recovery', str(error))
+                QMessageBox.warning(self, '恢复中断的模型删除', str(error))
         self.refresh()
         self.sync_task_status()
         self.status_timer.start()
@@ -510,8 +509,8 @@ class ModelsDialog(QDialog):
             if active:message+='\n'+w.task_info.text()
             if active and self._batch_total > 1 and not w.cancelled and not w.failed:
                 index = min(self._batch_total, max(1, self._batch_total - len(w.jobs)))
-                message = f"Model {index}/{self._batch_total}: " + message
-            self.task_status.setPlainText(message if len(message) <= 4096 else message[:4096] + "\nSee Console for the complete message.")
+                message = f"模型 {index}/{self._batch_total}：" + message
+            self.task_status.setPlainText(message if len(message) <= 4096 else message[:4096] + "\n请打开控制台查看完整消息。")
             set_appearance_style(self.task_status,
                 'QTextBrowser { font-family:"' + QApplication.font().family() +
                 '"; font-size:12px; padding:4px;' +
@@ -523,10 +522,10 @@ class ModelsDialog(QDialog):
                 self.task_progress.setRange(0, 100)
                 self.task_progress.setValue(0 if w.failed or w.cancelled else 100)
         elif w.busy:
-            self.task_status.setPlainText("Another task is running. You can still open manual download instructions.")
+            self.task_status.setPlainText('正在运行其他任务，仍可查看手动下载说明。')
             self.task_progress.setRange(0, 0)
         else:
-            self.task_status.setPlainText("Ready to download or import models.")
+            self.task_status.setPlainText('可下载公开权重，或导入已有的模型文件。')
             self.task_progress.setRange(0, 100); self.task_progress.setValue(0)
 
     def start_model_jobs(self, jobs):
@@ -551,6 +550,13 @@ class ModelsDialog(QDialog):
         excluded = {'sam31_people', 'rife49', *MOSE3_KEYS}
         if self.tool.key == 'flowhmr' and not self.window.flow_hamer.isChecked():
             excluded.update(MODEL_KEYS)
+        if self.tool.key == 'gvhmr' and self.window.model_choice.currentData() == 'gvhmr':
+            from .models import STAGE_REQUIREMENTS
+            for option, stage in ((self.window.htd_refine, 'pva'),
+                                  (self.window.footmr_refine, 'footmr'),
+                                  (self.window.handflow_refine, 'handflow')):
+                if not option.isChecked():
+                    excluded.update(STAGE_REQUIREMENTS[stage])
         return [model for model in self.models if model.key not in excluded
                 and (model.drive_id or model.download_url) and not ready(model)]
 
@@ -565,12 +571,12 @@ class ModelsDialog(QDialog):
 
     def start_download(self, key):
         if key not in {model.key for model in self.models}:
-            raise ValueError("This model is not part of the selected motion tool.")
+            raise ValueError('此模型不属于当前动捕工作流。')
         self.start_model_jobs([("download", ["--model", key])])
 
     def manual_setup(self, key):
         if key not in {model.key for model in self.models}:
-            raise ValueError("This model is not part of the selected motion tool.")
+            raise ValueError('此模型不属于当前动捕工作流。')
         dialog = ModelDownloadDialog(self, key, manager=self)
         try:
             dialog.exec()
@@ -582,10 +588,10 @@ class ModelsDialog(QDialog):
         if self.window.busy:
             return
         if key not in {model.key for model in self.models}:
-            raise ValueError("This model is not part of the selected motion tool.")
+            raise ValueError('此模型不属于当前动捕工作流。')
         model = BY_KEY[key]
-        name, _ = QFileDialog.getOpenFileName(picker_parent or self, 'Import ' + model.name, '',
-            f'Model file ({model.path.name});;All files (*)')
+        name, _ = QFileDialog.getOpenFileName(picker_parent or self, '导入 ' + model_name(model), '',
+            f'模型文件 ({model.path.name});;所有文件 (*)')
         if name:
             self.start_model_jobs([('import_model', ['--model', key, '--video', name])])
 
@@ -602,7 +608,7 @@ from .object_tracking_ui import ObjectWorkspace
 class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
     def __init__(self, video: Path | None = None):
         super().__init__()
-        self.setWindowTitle("RGB MoCap | Motion Workspace")
+        self.setWindowTitle('RGB MoCap | 动作工作台')
         self.setMinimumSize(1100, 700)
         available = self.screen().availableGeometry()
         self.resize(min(ui_px(1440), max(self.minimumWidth(), available.width() - 16)),
@@ -706,7 +712,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if hasattr(self,'character_loader'):self.sync_characters()
         self.update_people_readiness()
         motion_fps = self.info['fps'] if self.project is not None and self.info else None
-        self.viewport_fps_label.setText(f"Motion {motion_fps:g} fps" if motion_fps else "")
+        self.viewport_fps_label.setText(f'动作 {motion_fps:g} 帧/秒' if motion_fps else "")
         self.viewport_fps_label.setVisible(bool(motion_fps))
         tool = MOTION_TOOLS[self.model_choice.currentData()]
         self.compute_mode.setEnabled(not self.busy)
@@ -729,20 +735,19 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             required.update(STAGE_REQUIREMENTS['flow_camera'])
         unavailable = [BY_KEY[key] for key in sorted(required) if not ready(BY_KEY[key])]
         count = len(required) - len(unavailable)
-        scope = "managed files" if tool.key == "vidihand2" else "required files"
-        text = f"{tool.label} {scope} ready: {count}/{len(required)}"
+        scope = "受管文件" if tool.key == "vidihand2" else "所需文件"
+        text = f"{tool.label} {scope}已就绪：{count}/{len(required)}"
         if unavailable:
             if tool.key == "vidihand2":
                 if any(model.key == 'flow_vggt' for model in unavailable):
-                    text += "\nAutomatic / Moving requires VGGT-Omega."
+                    text += "\n自动／移动相机模式需要 VGGT-Omega。"
                 if any(model.key != 'flow_vggt' for model in unavailable):
-                    text += "\nExisting ViDiHand2 runtime checkpoints can also be used."
-                text += "\nOpen Model Manager to download or import."
+                    text += "\n也可以使用独立 ViDiHand2 环境中的已有权重。"
             else:
-                noun = "model" if len(unavailable) == 1 else "models"
-                text += f"\nWarning: {len(unavailable)} required {noun} missing.\nOpen Model Manager to download or import."
+                text += f"\n缺少 {len(unavailable)} 项必需文件。需先准备模型才能重建 3D 动作。"
+            text += "\n打开模型管理器，下载或导入缺失的文件。"
         set_appearance_style(self.readiness, "color:#ffb45c; font-weight:600;" if unavailable else "")
-        self.readiness.setToolTip(tooltip_text("Missing required models:\n" + "\n".join(model.name for model in unavailable) if unavailable else ""))
+        self.readiness.setToolTip(tooltip_text("缺少必需模型：\n" + "\n".join(model_name(model) for model in unavailable) if unavailable else ""))
         self.readiness.setText(text)
         for button in (self.models_button, self.analyze_button, self.run_button):
             button.setEnabled(not self.busy)
@@ -768,18 +773,18 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             (self.body_contact.isChecked() and flat,)*len(self.slider.body_tracks))
         self.slider.update()
         self.reset_footlocks_button.setEnabled(self.slider.contact_edit_enabled)
-        self.reset_footlocks_button.setText('Reset Contacts' if object_contacts else 'Reset Locks')
-        self.reset_footlocks_button.setToolTip('Restore the automatic hand contacts for this object and person.' if object_contacts else
-                                           'Restore automatic contact timings for this person. Click Apply Correction to update the motion.')
+        self.reset_footlocks_button.setText('重置接触' if object_contacts else '重置锁定')
+        self.reset_footlocks_button.setToolTip('恢复此物体与所选人物的自动手部接触。' if object_contacts else
+                                           '恢复此人物的自动接触时机，再点击「应用校正」。')
         self.reset_trim_button.setEnabled(self.slider.trim_enabled)
         character=self.selected_character()
-        self.export_action.setText('Export Character...' if character else 'Export...')
+        self.export_action.setText('导出角色…' if character else '导出…')
         self.export_action.setEnabled(not self.busy and (bool(character.get('takes')) and not character.get('needs_retarget') if character else self.source_export_available()))
-        export_tip = "Export the current take or all takes of checked people as FBX, BVH or a portable Blender project."
+        export_tip = '将当前片段或已勾选人物的所有片段导出为 FBX、BVH 或便携 Blender 项目。'
         if character:
-            export_tip = "Choose a character export format and whether to include its mesh. PMX characters also support VMD motion."
+            export_tip = '选择角色导出格式以及是否包含网格。PMX 角色也可导出 VMD 动作。'
         elif tool.key == 'vidihand2':
-            export_tip = "Export the saved first-person skeleton as FBX."
+            export_tip = '将已保存的第一人称骨架导出为 FBX。'
         self.export_action.setToolTip(tooltip_text(export_tip))
         self.play_button.setEnabled(self.info is not None and self.video_readable)
         for action in self.open_actions:
@@ -865,13 +870,13 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self.footmr_description.setVisible(tool.key == "gvhmr")
         if not tool.refinement:
             self.refine_preview_note.hide()
-        self.models_group.setTitle(tool.label+' Models')
+        self.models_group.setTitle(tool.label+' 模型文件')
         self.correction_group.show()
         self.slider.contacts_supported=True
         self.slider._cache_key=None
         self.slider.update()
-        self.correction_description.setText('Only checked contact types are corrected. Uses the selected '+tool.label+' result.')
-        self.analyze_button.setToolTip(tooltip_text('Find body points in the video for GVHMR refinement. Reconstruct 3D normally includes this step when needed.'))
+        self.correction_description.setText(f'只校正已勾选的接触类型，使用所选的 {tool.label} 结果。')
+        self.analyze_button.setToolTip(tooltip_text('在视频中查找身体关键点，用于 GVHMR 细化。需要时，重建 3D 会自动执行此步骤。'))
         self.mamma_mode_changed(previous,tool.key)
         self.update_readiness()
 
@@ -969,10 +974,10 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
 
     def choose_video(self):
         if self.model_choice.currentData()=='mamma':
-            names,_=QFileDialog.getOpenFileNames(self,'Open MAMMA Camera Videos','', 'Videos (*.mp4 *.mov *.avi *.mkv *.webm)')
+            names,_=QFileDialog.getOpenFileNames(self,'打开 MAMMA 多机位视频','', '视频 (*.mp4 *.mov *.avi *.mkv *.webm)')
             if names:self.load_mamma_videos(names)
             return
-        name, _ = QFileDialog.getOpenFileName(self, "Open Video", "", "Videos (*.mp4 *.mov *.avi *.mkv *.webm)")
+        name, _ = QFileDialog.getOpenFileName(self, '打开视频', "", '视频 (*.mp4 *.mov *.avi *.mkv *.webm)')
         if name:
             self.load_video(Path(name))
 
@@ -994,7 +999,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self._rife_source_fps = 0
             self.set_motion_fps('default')
             self.rife_interpolation.setChecked(False)
-            self.setWindowTitle('RGB MoCap | Motion Workspace')
+            self.setWindowTitle('RGB MoCap | 动作工作台')
             self.restore_workflow_options({})
             self.camera_tools.restore_background({})
             self.handflow_refine.blockSignals(True)
@@ -1011,11 +1016,11 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.source_offset = self.source_end = 0.0
             self.video_readable = False
             self.slider.setRange(0, 0)
-            self.filename.setText(f"{path.name} · Opening video...")
+            self.filename.setText(f"{path.name} · 正在打开视频…")
             self.video_view.open(path)
             self.update_readiness()
         except Exception as error:
-            QMessageBox.warning(self, "Video Error", str(error))
+            QMessageBox.warning(self, '视频错误', str(error))
 
     def video_ready(self, info):
         if self.mamma_video_ready(info):return
@@ -1029,7 +1034,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.slider.reset_trim()
             self.clip_changed(self.slider.clip_in, self.slider.clip_out)
             self.filename.setText(f"{self.video_path.name} · {info['width']}×{info['height']} · {info['fps']:.2f}fps · {info['duration']:.2f} s")
-            self.fps_label.setText(f"Source {info['fps']:.2f} fps")
+            self.fps_label.setText(f"源视频 {info['fps']:.2f} 帧/秒")
             self.seek(0)
             if self.workspace_root is not None:
                 from .project_workspace import read
@@ -1041,11 +1046,11 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
     def video_failed(self, message):
         self.video_readable = False
         self.stop_playback()
-        self.status.setText("Video preview: " + message)
+        self.status.setText('视频预览：' + message)
         self.update_readiness()
 
     def choose_project(self):
-        name, _ = QFileDialog.getOpenFileName(self, "Open Project", str(PROJECTS), "Project (project.json)")
+        name, _ = QFileDialog.getOpenFileName(self, '打开项目', str(PROJECTS), '项目 (project.json)')
         if name:
             self.open_project_file(name)
 
@@ -1060,7 +1065,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 raise ValueError('This project uses the previous folder format. Open its video to create a new model-folder project.')
             if self.load_project(project) and project!=root:
                 self.restore_track_face(self.saved_track_face(read(root).get('view',{})))
-        except (OSError,ValueError,KeyError) as error:self.status.setText('Cannot open project: '+str(error))
+        except (OSError,ValueError,KeyError) as error:self.status.setText('无法打开项目：'+str(error))
 
     @batch_readiness
     def load_project(self, project, *, keep_current_options=False):
@@ -1070,7 +1075,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         try:
             project, workspace = project_to_open(project)
         except (OSError, ValueError) as error:
-            self.status.setText('Cannot open project: '+str(error));return False
+            self.status.setText('无法打开项目：'+str(error));return False
         from .motion_tools import require_supported_project, UnsupportedMotionTool
         try:
             require_supported_project(project)
@@ -1084,12 +1089,12 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if manifest.get('pipeline',{}).get('model')=='prompthmr':
             group=(project/manifest.get('people_root','.')).resolve()
             if (group/'prompthmr_pending.json').exists():
-                self.status.setText('PromptHMR publication is incomplete. Reconstruct again; previous projects were preserved.');return False
+                self.status.setText('PromptHMR 结果未写入完整。请重新重建，原有项目已保留。');return False
             self.restore_prompthmr_options(manifest.get('prompthmr_options',{}))
         if manifest.get('pipeline',{}).get('model')=='mamma':
             group=(project/manifest.get('people_root','.')).resolve()
             if (group/'mamma_pending.json').exists():
-                self.status.setText('MAMMA publication is incomplete. Reconstruct again to finish; previous projects were preserved.')
+                self.status.setText('MAMMA 结果未写入完整。请重新重建，原有项目已保留。')
                 return False
         self.stop_playback()
         self.clear_preview()
@@ -1104,7 +1109,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self.workspace_project_loaded(project,manifest)
         from .project_storage import storage_root
         saved_root=storage_root(project,manifest)
-        self.setWindowTitle('RGB MoCap | '+(saved_root.name if saved_root else 'Motion Workspace'))
+        self.setWindowTitle('RGB MoCap | '+(saved_root.name if saved_root else '动作工作台'))
         pipeline = manifest.get("pipeline", {})
         self._restore_arm_lengths_for=None
         if pipeline.get("model")=="vidihand2" and not keep_current_options:
@@ -1171,14 +1176,14 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if not (pipeline.get('model')=='mamma' and self.mamma_inputs and self.mamma_thumbnail_buttons):
             self.video_view.open(select_preview(project), (manifest["width"], manifest["height"]))
         self.slider.setRange(0, manifest["frames"] - 1)
-        self.filename.setText(f"{self.video_path.name}  ·  Project loaded  ·  {manifest['frames']} frames")
+        self.filename.setText(f"{self.video_path.name}  ·  项目已加载  ·  {manifest['frames']} 帧")
         self.slider.reset_trim()
         self.clip_changed(self.slider.clip_in, self.slider.clip_out)
         self.refresh_results()
         self.seek(0)
-        self.fps_label.setText(f"Source {fps:.2f} fps")
+        self.fps_label.setText(f"源视频 {fps:.2f} 帧/秒")
         if (project / "motion.bvh").exists():
-            self.status.setText("Motion loaded. Play the animation or adjust the video clip range.")
+            self.status.setText("动作已加载。可以播放动画或调整视频范围。")
         if (project / "keypoints.npz").exists() and not (project / "hmr4d_results.pt").exists():
             self.status.setText("2D observations loaded. Prepare the body model to reconstruct full-body motion.")
         self.sync_people(project,manifest)
@@ -1225,11 +1230,11 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.stop_playback()
         if self.info:
             start_seconds, end_seconds = self.processing_range()
-            text = f"Clip: {first + 1}–{end}  |  {end_seconds-start_seconds:.2f} s"
+            text = f"片段：{first + 1}–{end}  |  {end_seconds-start_seconds:.2f} 秒"
             self.clip_label.setText(text)
-            self.clip_label.setToolTip(tooltip_text(f"Video range: {start_seconds:.3f}–{end_seconds:.3f} s\nDrag the video track edges to trim playback and reconstruction. Existing motion files stay unchanged until you reconstruct again."))
+            self.clip_label.setToolTip(tooltip_text(f"视频范围：{start_seconds:.3f}–{end_seconds:.3f} 秒\n拖动视频轨的边缘来裁剪播放和重建范围。下次重建前，已有动作文件不会改变。"))
         else:
-            self.clip_label.setText("Clip: no video")
+            self.clip_label.setText("片段：未加载视频")
 
     def present_frame(self, index):
         # 3D and overlays advance only when the corresponding decoded image is ready.
@@ -1248,7 +1253,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 self.presented_times.popleft()
             if len(self.presented_times) > 2 and now - self.presented_times[0] >= 0.5:
                 actual = (len(self.presented_times) - 1) / (now - self.presented_times[0])
-                self.fps_label.setText(f"Source {self.info['fps']:.2f} | Decoded {actual:.1f} fps")
+                self.fps_label.setText(f"源视频 {self.info['fps']:.2f}｜解码 {actual:.1f} 帧/秒")
 
     def reset_play_clock(self, *_):
         self.play_anchor = self.slider.value()
@@ -1273,9 +1278,9 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self.set_playback_indicator(False)
 
     def set_playback_indicator(self, playing):
-        label = "Pause" if playing else "Play"
+        label = '暂停' if playing else '播放'
         self.play_button.setIcon(self.pause_icon if playing else self.play_icon)
-        self.play_button.setToolTip(tooltip_text(label + " (Space)"))
+        self.play_button.setToolTip(tooltip_text(label + '（空格）'))
         self.play_button.setAccessibleName(label)
 
     def trim_at_playhead(self, edge, *, reset=False):
@@ -1383,24 +1388,24 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
 
     def input_jobs(self, stages, result=None, *, people_options=None):
         if MOTION_TOOLS[self.model_choice.currentData()].input_setup_only:
-            self.status.setText('MAMMA camera input setup is available; reconstruction is not integrated yet.')
+            self.status.setText('目前可设置 MAMMA 相机输入，尚不能执行重建。')
             return
         if self.video_path is None:
             self.choose_video()
             return
         if self.info is None or not self.video_readable:
-            self.status.setText("Wait for the video preview to finish opening.")
+            self.status.setText("请等待视频预览打开。")
             return
         discovery = any(stage in ('people', 'sam31_people') for stage in stages)
         if not discovery and self._single_actor and not self._single_actor['checked']:
-            self.status.setText('Check Person 1 in the People list to reconstruct it.')
+            self.status.setText('在人物列表勾选「人物 1」后再重建。')
             return
         interpolation = self.selected_interpolation()
         if not discovery and self.people_state is not None:
             manifest = json.loads((self.people_root / 'project.json').read_bytes())
             if (manifest.get('interpolation', '') != interpolation
                     or manifest.get('fps_mode', 'default') != self.motion_fps.currentData()):
-                self.status.setText('Video timing changed. Run Find person again, then reconstruct the selected people.')
+                self.status.setText('视频时序已更改，请重新查找人物，再重建所选人物。')
                 return
             if self.input_person_jobs(stages, result):
                 return
@@ -1412,8 +1417,8 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             from .models import BY_KEY
             unavailable += [BY_KEY[k] for k in MODEL_KEYS if not ready(BY_KEY[k])]
         if unavailable:
-            names = ", ".join(dict.fromkeys(model.name for model in unavailable))
-            self.status.setText(f"Prepare these models first: {names}")
+            names = "、".join(dict.fromkeys(model_name(model) for model in unavailable))
+            self.status.setText(f"请先准备以下模型：{names}")
             self.open_model_manager()
             return
         first, end = self.processing_range()
@@ -1473,15 +1478,15 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
 
     def update_correction_description(self):
         descriptions = {
-            'weak': 'Gentler correction, with some sliding allowed to preserve more of the original movement.',
-            'normal': 'Balanced contact correction. Holds stable contacts while keeping transitions smooth.',
-            'strong': 'Firmer holds, including less certain contacts. May resist intentional slides; review the result.',
+            'weak': '较轻的校正，允许一定滑动以更多地保留原始动作。',
+            'normal': '均衡地校正接触，锁住稳定接触并平滑过渡。',
+            'strong': '更强的锁定，也会考虑不太确定的接触；可能影响有意滑动，请检查结果。',
         }
         self.preset_description.setText(descriptions[self.correction_preset.currentData()])
         if self.correction_mode.currentData()=='multi_level':
-            self.floor_description.setText('Multi Level uses the inferred height of each foot contact. This floor value is unused; switch to Flat Ground to edit it.')
+            self.floor_description.setText('多层地面使用每次脚部接触的估算高度，不使用此统一高度。要编辑此值，请切换到平地。')
         else:
-            self.floor_description.setText('Higher values raise the correction floor. Use the Correction Floor checkbox to preview it; Apply Correction updates the motion.')
+            self.floor_description.setText('数值越大，校正地面越高。勾选「校正地面」预览，点击「应用校正」更新动作。')
 
     def restore_correction_options(self, options):
         from .correction_settings import correction_options
@@ -1510,7 +1515,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         # Keep the last committed pose visible while editing the reference
         # plane. Only Apply Correction changes motion; stale export stays blocked.
         if self.preview_data is not None:
-            self.correction_note.setText('Correction settings changed. Preview shows the last applied motion.\nApply Correction to update the pelvis, contacts and FBX.')
+            self.correction_note.setText('校正设置已更改，预览仍显示上次应用的动作。\n点击「应用校正」更新骨盆、接触和 FBX。')
             self.correction_note.show()
         self.update_readiness()
 
@@ -1518,7 +1523,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if self.project is None or self.busy or self.contact_saving:return
         info=self.contact_tracks.get(base_result(self.active_result))
         if info and info.get('unsaved'):
-            self.status.setText('Contact-lock timing was not saved. Edit or reset the tracks to retry saving.');return
+            self.status.setText('尚未保存接触锁定时机。请编辑或重置接触轨后重试。');return
         self.save_correction_options()
         kind=self.selected_result(True)
         if self.model_choice.currentData()=='gemx':
@@ -1567,12 +1572,12 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.contact_saving=False
             self.slider.set_contacts(info['ranges'],info['automatic'],self.motion_correction.isChecked(),
                                      (str(self.project),base),object(),info['overrides'])
-            self.status.setText('Cannot save contact-lock timing: '+str(error));return
+            self.status.setText('无法保存接触锁定时机：'+str(error));return
         self.contact_previous=(self.project,base,info)
         # Keep immutable metadata while the writer commits off the GUI thread.
         self.contact_tracks[base]={**info,'ranges':ranges,'overrides':overrides,
                                    'manual':any(track is not None for track in overrides),'unsaved':True}
-        self.status.setText('Saving contact-lock timing...')
+        self.status.setText('正在保存接触锁定时机…')
         self.update_readiness()
 
     def foot_contacts_saved(self,sequence,record):
@@ -1589,7 +1594,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if sequence==self.contact_save_token:
             if self.preview_data is not None:self.apply_preview()
             else:self.update_foot_contacts()
-            self.status.setText('Contact-lock timing saved. Apply Correction to update the motion and FBX.')
+            self.status.setText('已保存接触锁定时机。点击「应用校正」更新动作和 FBX。')
 
     def foot_contacts_failed(self,sequence,message):
         if sequence==self.contact_save_token:
@@ -1597,7 +1602,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             if project==self.project:
                 self.contact_tracks[base]=previous
                 self.update_foot_contacts()
-            self.status.setText('Cannot save contact-lock timing: '+message)
+            self.status.setText('无法保存接触锁定时机：'+message)
 
     def foot_contacts_settled(self,sequence):
         if sequence==self.contact_save_token:
@@ -1639,7 +1644,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             except (OSError, ValueError, KeyError) as exc:
                 self.character_refresh_queue=[]
                 if not camera_changed:
-                    self.status.setText(f'Cannot update linked characters: {exc}')
+                    self.status.setText(f'无法更新已链接的角色：{exc}')
                     self.update_readiness()
                     return
                 self.log.append(f'Camera adjustment will continue. Retarget linked characters again: {exc}')
@@ -1691,7 +1696,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
 
     def update_task_progress(self):
         if not self.busy or self.failed or self.cancelled or not self.task_state.active:return
-        text,percent=self.task_state.status(time.monotonic(),self._queued_task_estimates)
+        text,percent=self.task_state.status(time.monotonic(),self._queued_task_estimates,chinese=True)
         self.task_info.setText(text)
         # A real 0/N observation is loading, not a stationary empty bar.
         if percent is None:self.progress.setRange(0,0)
@@ -1729,8 +1734,8 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.finish_single_tracking()
             self.task_state.active=False
             from .task_progress import duration
-            self.task_info.setText(('Stopped' if self.failed or self.cancelled else 'Done')+
-                                   (f' · Elapsed {duration(elapsed)}' if elapsed is not None else ''))
+            self.task_info.setText(('已停止' if self.failed or self.cancelled else '完成')+
+                                   (f' · 已用 {duration(elapsed, chinese=True)}' if elapsed is not None else ''))
             self.progress.setRange(0, 100)
             self.progress.setValue(0 if self.failed or self.cancelled else 100)
             if self.current_stage in ('save_fbx','copy_bvh','save_blend','save_blend_scene','stream_reference','object_fbx'):
@@ -1738,9 +1743,9 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 # Reloading the people scene here moves a following camera.
                 if not self.failed and not self.cancelled:
                     paths=getattr(self,'_motion_export_targets',[])
-                    message = {'stream_reference': 'Reference rig export complete.',
-                               'object_fbx': 'Object FBX export complete.'}.get(self.current_stage, 'Motion export complete.')
-                    self.status.setText(message+(' '+paths[0] if len(paths)==1 else f' {len(paths)} files.' if paths else ''))
+                    message = {'stream_reference': '参考骨架导出完成。',
+                               'object_fbx': '物体 FBX 导出完成。'}.get(self.current_stage, '动作导出完成。')
+                    self.status.setText(message+(' '+paths[0] if len(paths)==1 else f' {len(paths)} 个文件。' if paths else ''))
                     for path in paths:self.log.append('Exported: '+path)
                 self.update_readiness()
                 return
@@ -1754,20 +1759,20 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 if self.current_stage == "diagnose" and self.hardware_summary:
                     self.status.setText(self.hardware_summary)
                 elif self.current_stage == "pva":
-                    self.status.setText("2D analysis complete. View the estimated joints over the video.")
+                    self.status.setText("二维分析完成，可在视频上查看估算的关节。")
                 elif self.current_stage == "download":
-                    self.status.setText("Downloads complete. Check Model Manager for any required imports.")
+                    self.status.setText("公开文件下载完成。请在模型管理器中检查还需手动导入的文件。")
                 elif self.current_stage == "import_model":
-                    self.status.setText("Model setup complete.")
+                    self.status.setText("模型设置完成。")
                 elif self.current_stage not in ('people','sam31_people','person'):
-                    self.status.setText("Complete. Play the result or open the project folder.")
+                    self.status.setText('完成。可以播放结果或打开项目文件夹。')
                 if self._batch_has_motion and elapsed is not None:
                     seconds = round(elapsed)
                     minutes, seconds = divmod(seconds, 60)
                     hours, minutes = divmod(minutes, 60)
-                    duration = (f'{hours}h {minutes:02d}m {seconds:02d}s' if hours else
-                                f'{minutes}m {seconds:02d}s' if minutes else f'{elapsed:.1f} s')
-                    self.status.setText(f'Complete. Total time: {duration}. Play the result or open the project folder.')
+                    total_display = (f'{hours} 小时 {minutes:02d} 分 {seconds:02d} 秒' if hours else
+                                     f'{minutes} 分 {seconds:02d} 秒' if minutes else f'{elapsed:.1f} 秒')
+                    self.status.setText(f'已完成，总计用时 {total_display}。可以播放结果或打开项目文件夹。')
                     self.log.append(f'Total motion processing time: {elapsed:.2f} s')
             self.refresh_results()
             self.update_readiness()
@@ -1790,7 +1795,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if stage in {"download", "import_model"} and "--model" in arguments:
             from .models import BY_KEY
             model_key = arguments[arguments.index("--model") + 1]
-            self.status.setText(("Downloading " if stage == "download" else "Importing ") + BY_KEY[model_key].name + "...")
+            self.status.setText(("正在下载 " if stage == "download" else "正在导入 ") + model_name(BY_KEY[model_key]) + "…")
         else:
             self.status.setText(STAGES[stage] + "...")
         key,estimate=self.task_descriptor(stage,arguments)
@@ -1810,7 +1815,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             try:
                 self._batch_request=write_request(stage,arguments)
             except (OSError,ValueError) as error:
-                self.failed=True;self.log.append(str(error));self.status.setText('Cannot prepare people processing: '+str(error))
+                self.failed=True;self.log.append(str(error));self.status.setText('无法准备人物处理：'+str(error))
                 self.next_job();return
             arguments=['--request',str(self._batch_request),'--project',str(self.job_project)]
         if stage=='gemx_reconstruct':
@@ -1879,7 +1884,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self._worker_event_failed = True
         self.failed = True
         from .storage import path_error_message
-        self.status.setText('Processing failed while applying worker output. '+path_error_message(error))
+        self.status.setText('应用后台结果时失败。'+path_error_message(error))
         self.log.append(traceback.format_exc().rstrip())
 
     def read_stdout(self, final=False):
@@ -1927,7 +1932,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.update_task_progress();return
         if kind=='batch_item_start':
             self.job_project=Path(event['project']);self._batch_inner_stage=event['stage']
-            self._task_actor=f"Actor/take {event['index']}/{event['count']}"
+            self._task_actor=f"人物／动作片段 {event['index']}/{event['count']}"
             self.task_state.update(dict(current=0,total=0,phase=f"batch:{event['phase']}:{event['index']}",message='Loading actor data'),time.monotonic())
             self.status.setText(self._task_actor+' · '+STAGES.get(event['stage'],event['stage']))
             self.update_task_progress()
@@ -1956,25 +1961,36 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self._project_saved_root=Path(event['root'])
         elif kind == 'save_cancelled':
             self.cancelled=True
-            self.status.setText(event['message'])
+            self.status.setText('已取消保存项目。')
+            self.log.append(event['message'])
         elif kind in ('resource_mode', 'info'):
             self.log.append(event['message'])
         elif kind == "progress":
-            message=event.get('message','Processing...')
+            message=event.get('message','处理中…')
             self.log.status_terminal(message)
-            self.status.setText((self._task_actor+' · ' if getattr(self,'_task_actor','') else '')+message)
+            display = message if any('\u4e00' <= char <= '\u9fff' for char in message) else self.task_state.label
+            if message.startswith(('Verifying ', 'Checking SHA-256')) and self.current_stage in {'download', 'import_model'}:
+                display = '正在校验模型文件…'
+            self.status.setText((self._task_actor+' · ' if getattr(self,'_task_actor','') else '')+display)
             self.task_state.update(event,time.monotonic())
             self.update_task_progress()
         elif kind == "diagnostics":
             data = event["result"]
             self.log.append(json.dumps(data, ensure_ascii=False, indent=2))
-            self.hardware_summary = f"{data.get('gpu', 'GPU unavailable')} · RAM {data.get('ram_gib', '?')}GB · CUDA check {'Passed' if data.get('cuda_matmul_verified') else 'Unavailable'}"
+            self.hardware_summary = f"{data.get('gpu', 'GPU 不可用')} · 内存 {data.get('ram_gib', '?')} GB · CUDA 检查{'通过' if data.get('cuda_matmul_verified') else '不可用'}"
             self.status.setText(self.hardware_summary)
         elif kind in {"failed", "blocked"}:
             self.failed = True
-            self.task_timer.stop();self.task_info.setText('Failed')
-            label = 'Face tracking failed. ' if self.current_stage == 'face_track' else 'Processing failed. '
-            self.status.setText(label + event.get('message', 'See the console for details.'))
+            self.task_timer.stop();self.task_info.setText('失败')
+            label = {'download': '模型下载失败，队列已停止。后续项可单独下载。',
+                     'import_model': '模型导入失败。', 'face_track': '面部跟踪失败。'}.get(self.current_stage, '处理失败。')
+            detail = event.get('message', '请打开控制台查看详情。')
+            if self.current_stage == 'download' and any(marker in detail.lower()
+                    for marker in ('too many users', 'quota exceeded', 'public download limit')):
+                self.status.setText(label + ' Google Drive 下载限额已用尽。可点「手动下载」查看可用来源。')
+                self.log.append(detail)
+            else:
+                self.status.setText(label + ' ' + detail)
             self.log.append(self.status.text())
         elif kind == "complete":
             if not event.get('batch_inner'):self.task_state.cached|=bool(event.get('cached',False))
@@ -1988,10 +2004,9 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 self.read_stdout(final=True)
             finally:
                 self.read_stderr(final=True)
-            if code != 0 and not self.cancelled:
+            if code != 0 and not self.cancelled and not self.failed:
                 self.failed = True
-                if "failed" not in self.status.text():
-                    self.status.setText("Processing stopped. See the console for details.")
+                self.status.setText('处理已停止，请打开控制台查看详情。')
         except Exception as error:
             self.worker_completion_error(error)
         finally:
@@ -2012,7 +2027,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
     def process_error(self, error):
         if error == QProcess.FailedToStart:
             self.character_refresh_queue=[]
-            self.task_timer.stop();self.task_state.active=False;self.task_info.setText('Failed to start')
+            self.task_timer.stop();self.task_state.active=False;self.task_info.setText('启动失败')
             self.guard_timer.stop()
             self.processing_guard = None
             if self.process is not None:
@@ -2026,7 +2041,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.busy = False
             self.finish_single_tracking()
             self.finish_people_jobs()
-            self.status.setText("Cannot start the processing engine. Check the app installation.")
+            self.status.setText('无法启动处理引擎，请检查程序安装。')
             self.update_readiness()
 
     def cancel_job(self):
@@ -2036,8 +2051,8 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             self.cancel_character();return
         if self.current_stage=='save_project' and getattr(self,'_project_save_request',None):
             self._project_save_request.with_suffix('.cancel').touch()
-            self.task_info.setText('Stopping...')
-            self.status.setText('Cancelling project save...')
+            self.task_info.setText('正在停止…')
+            self.status.setText('正在取消项目保存…')
             self.cancel_button.setEnabled(False)
             return
         if self.current_stage in ('vidihand_track','vidihand_refit') and self.process is not None:
@@ -2047,7 +2062,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         pending=getattr(self,'cancel_process',None)
         if pending is not None and isValid(pending) and pending.state()!=QProcess.NotRunning:
             return
-        self.task_timer.stop();self.task_state.active=False;self.task_info.setText('Stopping...')
+        self.task_timer.stop();self.task_state.active=False;self.task_info.setText('正在停止…')
         self.guard_timer.stop()
         self.cancelled = True
         self.jobs.clear()
@@ -2073,7 +2088,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 helper.start("taskkill.exe", ["/PID", str(worker.processId()), "/T", "/F"])
             else:
                 worker.kill()
-        self.status.setText("Cancelled. Completed stages will be reused next time.")
+        self.status.setText('已取消。下次会复用已完成的步骤。')
 
     def refresh_results(self):
         self.update_face_overlay()
@@ -2096,7 +2111,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self.motion_view.face_surfaces.clear()
         self.motion_view.face_manifests.clear()
         self.preview_help.setText('')
-        self.pelvis_auto_note.setText('Automatic lowering varies by frame.')
+        self.pelvis_auto_note.setText('自动降低量随帧变化。')
         self.data_loader.cancel()
         self.preview_signature = None
         self.slider.has_motion = False
@@ -2166,23 +2181,23 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         self.correction_note.hide()
         self.refine_preview_note.hide()
         if native_soma and display_kind != self.active_result:
-            self.correction_note.setText('Showing original SOMA motion. Use Apply Correction to update it.')
+            self.correction_note.setText('正在显示 SOMA 原始动作。点「应用校正」更新。')
             self.correction_note.show()
         if not available:
             result = {"initial":MOTION_TOOLS[self.model_choice.currentData()].label, "refined":"HTD", "footmr_initial":"FootMR", "footmr_refined":"HTD + FootMR"}[body_result(self.active_result)]
             if has_handflow(self.active_result):result += " + HandFlow"
             note=self.correction_note if corrected else self.refine_preview_note
             missing_hand=has_handflow(self.active_result) and not result_is_current(self.project,base_result(self.active_result))
-            note.setText('No current HandFlow preview. Run Reconstruct 3D to infer finger motion.' if missing_hand else
-                'Correction settings changed or result unavailable.\nUse Apply Correction to update the preview.' if corrected else f"No {result} preview yet. Run Reconstruct 3D to create it.")
+            note.setText('没有可用的 HandFlow 预览。重建 3D 动作以生成手指动画。' if missing_hand else
+                '校正设置已更改，或结果不可用。\n点击「应用校正」更新预览。' if corrected else f"还没有 {result} 预览。请重建 3D 动作。")
             note.show()
         warning=' '.join(filter(None,(data.summaries.get(name,{}).get('correction_warning',''),data.summaries.get(name,{}).get('handflow_warning',''))))
         pelvis_summary=data.summaries.get(name,{})
         auto_drop=pelvis_summary.get('pelvis_auto_drop') if corrected else None
-        self.pelvis_auto_note.setText('Automatic lowering varies by frame.' if auto_drop is None else
-            f'Last applied: automatic lowering up to {auto_drop*100:.1f} cm; '
-            f'automatic crouch lift up to {pelvis_summary.get("pelvis_auto_raise",0.)*100:.1f} cm; '
-            f'user lift up to {pelvis_summary.get("pelvis_applied_lift",0.)*100:.1f} cm.')
+        self.pelvis_auto_note.setText('自动降低量随帧变化。' if auto_drop is None else
+            f'上次应用：自动降低最多 {auto_drop*100:.1f} 厘米；'
+            f'自动抬高蹲姿最多 {pelvis_summary.get("pelvis_auto_raise",0.)*100:.1f} 厘米；'
+            f'手动抬高最多 {pelvis_summary.get("pelvis_applied_lift",0.)*100:.1f} 厘米。')
         if self.people_root is not None:
             self.sync_shared_floor_controls()
         elif available and self.auto_floor.isChecked():
@@ -2192,8 +2207,8 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         if available and warning:
             self.correction_note.setText(warning);self.correction_note.show()
         if available and pending:
-            message = ('Correction settings or contact timing changed. Preview shows the last applied correction.\nApply Correction to update the SOMA bones and surface.'
-                       if native_soma else 'Contact-lock timing changed. Preview shows the last applied correction.\nApply Correction to update the motion and FBX.')
+            message = ('校正设置或接触时机已更改，预览仍显示上次校正结果。\n点击「应用校正」更新 SOMA 骨架和网格。'
+                       if native_soma else '接触时机已更改，预览仍显示上次校正结果。\n点击「应用校正」更新动作和 FBX。')
             self.correction_note.setText(message);self.correction_note.show()
         self.slider.has_motion = available
         self.slider.update()
@@ -2231,37 +2246,37 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         warning=info.get('correction',{}).get('warning','')
         source_warning=data.summaries.get(name,{}).get('correction_warning','') if corrected else ''
         if source_warning and source_warning not in warning:warning=' '.join(filter(None,(warning,source_warning)))
-        help_text='The skeleton is fitted to the selected motion mesh. Small differences may remain.'
+        help_text='骨架拟合到所选动作网格，可能仍有细微差异。'
         if info.get('fit_version',0)>=15:
-            help_text='The skeleton follows the selected motion mesh, with steadier arm and leg directions. Errors in the AI motion may remain.'
+            help_text='骨架跟随所选动作网格，并使四肢方向更稳定。AI 动作本身可能仍有误差。'
         if corrected:
             short=int(pelvis_summary.get('short_contact_segments',0))
-            if short:help_text+=f'\n{short} short foot-lock intervals never reach full strength because of boundary blending.'
+            if short:help_text+=f'\n{short} 段较短的脚部锁定受边界插值影响，未达到完整强度。'
         notices=[]
-        if not available and corrected:notices.append('Selected motion unavailable. Use Apply Correction to update the preview.')
+        if not available and corrected:notices.append('所选动作不可用。点「应用校正」更新预览。')
         if warning:notices.append(warning)
         selected_fit=info.get('selected_source_fit',{})
         if selected_fit:
-            help_text+=f'\nSkeleton fit: mean {selected_fit["mean_m"]*100:.1f} cm; max {selected_fit["max_m"]*100:.1f} cm.'
+            help_text+=f'\n骨架拟合：平均误差 {selected_fit["mean_m"]*100:.1f} 厘米，最大 {selected_fit["max_m"]*100:.1f} 厘米。'
             facing=selected_fit.get('anatomical_facing_deg',{})
-            for label,joints in (('Knee',('LeftLeg','RightLeg')),('Elbow',('LeftForeArm','RightForeArm'))):
+            for label,joints in (('膝部',('LeftLeg','RightLeg')),('肘部',('LeftForeArm','RightForeArm'))):
                 values=[facing[j] for j in joints if j in facing]
-                if values:help_text+=f'\n{label} anatomical axis vs AI source: mean {sum(v["mean"] for v in values)/len(values):.1f}°; max {max(v["max"] for v in values):.1f}°.'
+                if values:help_text+=f'\n{label}解剖轴与 AI 源的差异：平均 {sum(v["mean"] for v in values)/len(values):.1f}°，最大 {max(v["max"] for v in values):.1f}°。'
         fitted=info.get('selected_source_fit',info.get('source_fit',{})).get('joints',{})
         elbow_offset=max((fitted.get(side+'ForeArm',fitted.get('mixamorig:'+side+'ForeArm',{})).get('max_m',0.) for side in ('Left','Right')),default=0.)
         if elbow_offset>.08:
-            notices.append(f'Elbow pose differs from AI source (up to {elbow_offset*100:.1f} cm) after anatomical alignment.')
+            notices.append(f'解剖对齐后，肘部姿势与 AI 源最多相差 {elbow_offset*100:.1f} 厘米。')
         if self.model_choice.currentData()=='flowhmr':
             from .flow_placement import needs_update
-            if needs_update(self.project):notices.append('FlowHMR scene placement needs updating. Use Prepare Preview; no AI inference is required.')
+            if needs_update(self.project):notices.append('FlowHMR 场景定位需要更新。点「准备预览」即可，无需重新推理。')
             knee_offset=max((fitted.get(side+'Leg',{}).get('max_m',0.) for side in ('Left','Right')),default=0.)
-            if knee_offset>.08:notices.append(f'Knee pose differs from AI source (up to {knee_offset*100:.1f} cm) after anatomical alignment.')
+            if knee_offset>.08:notices.append(f'解剖对齐后，膝部姿势与 AI 源最多相差 {knee_offset*100:.1f} 厘米。')
         if native_soma:
-            help_text='Native SOMA surface and 77-bone overlay.'
-        self.bone_overlay.setToolTip(tooltip_text(help_text if native_soma else 'Show the skeleton used for FBX export. Display only.\n'
-            'In Blender, use Scale 1 and leave Automatic Bone Orientation off to keep its axes.\n'+help_text))
-        if available and pending:notices.append('Contact-lock timing changed. Preview shows the last applied correction. Apply Correction to update the motion and FBX.')
-        if corrected and available and not pending and not result_is_current(self.project,self.active_result):notices.append('The last applied correction is outdated or unavailable. Apply Correction before export.')
+            help_text='原生 SOMA 网格和 77 骨骼叠加层。'
+        self.bone_overlay.setToolTip(tooltip_text(help_text if native_soma else '显示用于 FBX 导出的骨架，仅影响界面。\n'
+            '在 Blender 中以缩放 1 导入，并关闭自动骨骼定向以保留轴向。\n'+help_text))
+        if available and pending:notices.append('接触时机已更改，预览仍显示上次校正结果。点「应用校正」更新动作和 FBX。')
+        if corrected and available and not pending and not result_is_current(self.project,self.active_result):notices.append('上次校正已过期或不可用，请先应用校正再导出。')
         self.preview_help.setText(help_text)
         self.correction_note.setText('\n'.join(dict.fromkeys(notices)));self.correction_note.setVisible(bool(notices))
         if available and self.motion_view.target_asset is None and not self.busy and os.environ.get('QT_QPA_PLATFORM')!='offscreen' and (self.project/RESULTS[base_result(self.active_result)][0]).is_file():
@@ -2280,13 +2295,13 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             if changed:
                 self.refresh_results()
                 return
-            self.status.setText("Cannot load the motion preview. " + message)
+            self.status.setText('无法加载动作预览。' + message)
 
     def save_fbx(self):
         if self.selected_character() is not None:
             self.export_character(self.selected_character());return
         if self.busy or not self.source_export_available():
-            self.status.setText('Selected motion is unavailable or has pending correction edits. Apply Correction / Prepare Preview before exporting.');return
+            self.status.setText('所选动作不可用，或还有未应用的校正。请应用校正或准备预览后再导出。');return
         if self.model_choice.currentData()=="vidihand2":
             from .person_names import export_stem
             self._source_export_options={"format":"fbx"}
@@ -2309,7 +2324,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             return
         source = self.current_export()
         if source is None:
-            self.status.setText('Motion changed while choosing export options. Apply Correction or run Prepare Preview first.')
+            self.status.setText('选择导出选项期间动作发生变化。请先应用校正或准备预览。')
             return
         from .person_names import export_stem
         current=self.take_choices(paths={self.project})
@@ -2319,7 +2334,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
     def export_source_take(self, project, source, stem):
         fmt=self._source_export_options['format']
         default=stem+'.'+fmt
-        name, _ = QFileDialog.getSaveFileName(self, "Export", default, fmt.upper()+" (*."+fmt+")",options=QFileDialog.DontConfirmOverwrite if fmt=='blend' else QFileDialog.Option(0))
+        name, _ = QFileDialog.getSaveFileName(self, '导出', default, fmt.upper()+" (*."+fmt+")",options=QFileDialog.DontConfirmOverwrite if fmt=='blend' else QFileDialog.Option(0))
         if name:
             if not Path(name).suffix:name+='.'+fmt
             self.submit_fbx_exports([(project,self.active_result,source,Path(name))])
@@ -2343,7 +2358,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
     def submit_fbx_exports(self,files):
         if self.busy or not files:return
         if any(project==self.project for project,_,_,_ in files) and self.current_export() is None:
-            self.status.setText('Motion changed while choosing the destination. Apply Correction or run Prepare Preview first.')
+            self.status.setText('选择保存位置期间动作发生变化。请先应用校正或准备预览。')
             return
         import uuid
         from .storage import atomic_json
@@ -2373,7 +2388,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
                 rows.append(export_row(project, kind, source, target, self.export_person_name(project),
                                        options, people_root=self.people_root, person_id=person_id))
         except (OSError,ValueError,KeyError) as error:
-            self.status.setText('Cannot export shared scene: '+str(error));return
+            self.status.setText('无法导出共享场景：'+str(error));return
         destinations = list(dict.fromkeys(target for _, _, _, target in files))
         atomic_json(request, dict(target=str(destinations[0]), takes=rows) if combined else rows)
         self._motion_export_targets = [str(target) for target in destinations]
@@ -2422,7 +2437,7 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
             event.ignore()
             return
         if self.busy and self.process:
-            answer = QMessageBox.question(self, "Processing", "Cancel the current job and close the application?")
+            answer = QMessageBox.question(self, '正在处理', '取消当前任务并关闭软件？')
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return

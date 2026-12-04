@@ -293,7 +293,7 @@ class LocalChoicesTest(unittest.TestCase):
             dialog = self.dialog(SourceExportDialog, parent)
             dialog.accept()
         self.assertEqual(dialog.result(), QDialog.Accepted)
-        self.assertEqual(parent.log, ['Cannot save export options: Access is denied'])
+        self.assertEqual(parent.log, ['无法保存导出选项：Access is denied'])
 
     def test_character_export_choices(self):
         self.write(dict(character_export=dict(format='vmd', include_mesh=False, export_face=True)))

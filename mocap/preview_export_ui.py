@@ -3,9 +3,10 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
 from .preview_export import PreviewEncoder, output_layout
+from .theme import show_dialog_warning
 
 
 class ExportProgress(QDialog):
@@ -13,17 +14,17 @@ class ExportProgress(QDialog):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle('Export Preview')
+        self.setWindowTitle('导出预览')
         self.setWindowModality(Qt.WindowModal)
         self.setMinimumWidth(440)
         self.allow_close = False
         layout = QVBoxLayout(self)
-        self.label = QLabel('Preparing preview export...')
+        self.label = QLabel('正在准备导出预览…')
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self.progress = QProgressBar()
         layout.addWidget(self.progress)
-        self.cancel_button = QPushButton('Cancel')
+        self.cancel_button = QPushButton('取消')
         self.cancel_button.clicked.connect(self.cancel_requested)
         layout.addWidget(self.cancel_button)
 
@@ -42,9 +43,10 @@ class ExportProgress(QDialog):
 
 
 class PreviewExport(QObject):
-    def __init__(self, window, destination, resume=False):
+    def __init__(self, window, destination, resume=False, *, localized_status=False):
         super().__init__(window)
         self.window, self.destination, self.resume = window, Path(destination), resume
+        self.localized_status = localized_status
         self.writer = None
         self.error = None
         self.cancelling = self.close_window = False
@@ -97,7 +99,7 @@ class PreviewExport(QObject):
                (key == str(w.character_path(c['asset'])) or
                 (c.get('animation') and Path(key).is_relative_to(w.character_path(c['animation']))))
                for c in w.characters):
-            self.fail('Cannot prepare the character preview: ' + message)
+            self.fail('无法准备角色预览：' + message)
 
     def characters_ready(self):
         from bisect import bisect_right
@@ -143,7 +145,7 @@ class PreviewExport(QObject):
         QTimer.singleShot(0, self.check)
 
     def decode_failed(self, message):
-        self.fail('Cannot export the selected video: ' + message)
+        self.fail('无法导出所选视频：' + message)
 
     def fail(self, message):
         if self.error is None:
@@ -154,7 +156,7 @@ class PreviewExport(QObject):
         self.close_window |= close_window
         self.cancelling = True
         self.dialog.cancel_button.setEnabled(False)
-        self.dialog.label.setText('Cancelling preview export...')
+        self.dialog.label.setText('正在取消预览导出…')
         if self.writer is not None:
             self.writer.cancel()
         else:
@@ -166,30 +168,30 @@ class PreviewExport(QObject):
         w = self.window
         elapsed = time.monotonic() - self.started
         total = self.end - self.first
-        eta = f' · About {(total-self.rendered)*elapsed/self.rendered:.0f}s left' if self.rendered >= 3 and self.phase != 'finalizing' else ''
-        message = (f'Finishing MP4 · {elapsed:.0f}s elapsed' if self.phase == 'finalizing' else
-                   f'Rendering frame {self.rendered + 1}/{total} · {elapsed:.0f}s elapsed{eta}')
+        eta = f' · 预计还需 {(total-self.rendered)*elapsed/self.rendered:.0f} 秒' if self.rendered >= 3 and self.phase != 'finalizing' else ''
+        message = (f'正在完成 MP4 写入 · 已用时 {elapsed:.0f} 秒' if self.phase == 'finalizing' else
+                   f'正在渲染第 {self.rendered + 1}/{total} 帧 · 已用时 {elapsed:.0f} 秒{eta}')
         self.dialog.label.setText(message)
-        w.status.setText('Export Preview: ' + message)
+        w.status.setText('导出预览：' + message)
         if self.phase != 'waiting':
             if self.phase == 'writing' and time.monotonic() - self.wait_started > 60:
-                self.fail('The video encoder stopped responding. The destination was not changed.')
+                self.fail('视频编码器无响应。目标文件未更改。')
             return
         video, view = w.video_view, w.motion_view
         if video.decoder is not self.decoder or video.generation != self.generation:
-            self.fail('The input video changed during export.');return
+            self.fail('导出期间输入视频发生了变化。');return
         if view.size() != self.view_size:
-            self.fail('The viewport size changed during export. Please try again.');return
+            self.fail('导出期间视口大小发生了变化。请重试。');return
         if self.scene_context() != self.context:
-            self.fail('The displayed motion changed during export. Please try again.');return
+            self.fail('导出期间显示的动作发生了变化。请重试。');return
         if video.frame is None or video.index != self.target or view.index != self.target:
             if time.monotonic() - self.wait_started > 30:
-                self.fail('Timed out waiting for the matching video and 3D frame.')
+                self.fail('等待对应的视频帧和 3D 画面时超时。')
             return
         try:
             if not self.characters_ready():
                 if time.monotonic() - self.wait_started > 30:
-                    self.fail('Timed out preparing the character animation frame.')
+                    self.fail('准备角色动画帧时超时。')
                 return
             self.phase = 'capturing'
             # Retain the chosen framing even if an asynchronous asset completes.
@@ -197,12 +199,12 @@ class PreviewExport(QObject):
                 setattr(view, name, value.copy() if hasattr(value, 'copy') else value)
             if hasattr(view, 'grabFramebuffer'):
                 if not view.isValid():
-                    raise RuntimeError('The 3D viewport is not ready.')
+                    raise RuntimeError('3D 视口尚未就绪。')
                 image = view.grabFramebuffer()
             else:
                 image = view.grab().toImage()
             if image.isNull():
-                raise RuntimeError('Cannot capture the current 3D viewport.')
+                raise RuntimeError('无法捕获当前 3D 视口的画面。')
             if self.writer is None:
                 self.writer = PreviewEncoder(self.destination, output_layout(video.frame, image), self.fps,
                     total, self.audio, self.audio_start, self,
@@ -210,7 +212,7 @@ class PreviewExport(QObject):
                 self.writer.frame_written.connect(self.written)
                 self.writer.finished.connect(self.finish)
                 self.writer.start()
-                w.log.append(f'Export Preview: {total} frames at {self.fps:g} fps → {self.destination}')
+                w.log.append(f'导出预览：{total} 帧，{self.fps:g} fps → {self.destination}')
             self.phase = 'writing'
             self.writer.submit(self.target, video.frame, image)
         except Exception as exc:
@@ -220,7 +222,7 @@ class PreviewExport(QObject):
         if self.cancelling:
             return
         if index != self.target:
-            self.fail('Preview export received an out-of-order frame.');return
+            self.fail('预览导出收到顺序错误的帧。');return
         self.rendered += 1
         self.dialog.progress.setValue(self.rendered)
         if self.target + 1 == self.end:
@@ -261,9 +263,10 @@ class PreviewExport(QObject):
         self.dialog.cancel_requested.disconnect(self.cancel)
         error = self.error or (self.writer.error if self.writer is not None else None)
         success = self.writer is not None and self.writer.succeeded
-        message = ('Preview saved: ' + str(self.destination) if success else
-                   'Export Preview failed: ' + error if error else 'Preview export cancelled. The destination was not changed.')
-        w.status.setText(message)
+        message = ('预览已保存：' + str(self.destination) if success else
+                   '预览导出失败：' + error if error else '已取消预览导出，目标文件未更改。')
+        # The headless preview runner reads the original success prefix from status.text().
+        w.status.setText('Preview saved: ' + str(self.destination) if success and not self.localized_status else message)
         w.log.append(message)
         w._preview_export = None
         w.update_readiness()
@@ -295,36 +298,37 @@ class PreviewExportWorkspace:
             return
         resume = self.timer.isActive()
         self.stop_playback()
-        picker = QFileDialog(self, 'Export Preview')
+        picker = QFileDialog(self, '导出预览')
         picker.setAcceptMode(QFileDialog.AcceptSave)
-        picker.setNameFilter('MP4 video (*.mp4)')
+        picker.setNameFilter('MP4 视频 (*.mp4)')
         picker.setDefaultSuffix('mp4')
         picker.selectFile(Path(self.video_path).stem + '-preview.mp4')
         if not picker.exec():
             if resume:self.toggle_play()
             return
         try:
-            self.start_preview_export(picker.selectedFiles()[0], resume=resume)
+            self.start_preview_export(picker.selectedFiles()[0], resume=resume, localized_status=True)
         except (OSError, ValueError, RuntimeError) as exc:
-            self.status.setText('Cannot export preview: ' + str(exc))
-            QMessageBox.warning(self, 'Export Preview', str(exc))
+            self.status.setText('无法导出预览：' + str(exc))
+            show_dialog_warning(self, '导出预览', f'无法导出预览。\n{exc}')
             if resume:self.toggle_play()
 
-    def start_preview_export(self, destination, *, resume=None):
+    def start_preview_export(self, destination, *, resume=None, localized_status=False):
         if not self.preview_export_available():
-            raise ValueError('Load an offline motion and its video before exporting a preview.')
+            raise ValueError('请先加载离线动作及其视频，再导出预览。')
         path = Path(destination).resolve()
         if path.suffix.lower() != '.mp4' or not path.parent.is_dir():
-            raise ValueError('Choose an MP4 file in an existing folder.')
+            raise ValueError('请选择现有文件夹中的 MP4 文件。')
         inputs = [self.video_path, self.video_view.decoder.path]
         inputs += [entry['path'] for entry in getattr(self, 'mamma_inputs', [])]
         if any(p and path == Path(p).resolve() for p in inputs):
-            raise ValueError('The preview destination must not replace an input video.')
+            raise ValueError('预览导出不得覆盖输入视频。')
         if not 0 <= self.slider.clip_in < self.slider.clip_out <= self.info['frames']:
-            raise ValueError('The timeline trim is invalid.')
+            raise ValueError('时间轴上的裁剪范围无效。')
         from .video import executable
         executable('ffmpeg')
-        controller = PreviewExport(self, path, self.timer.isActive() if resume is None else resume)
+        controller = PreviewExport(self, path, self.timer.isActive() if resume is None else resume,
+                                   localized_status=localized_status)
         self._preview_export = controller
         self.export_preview_action.setEnabled(False)
         controller.start()

@@ -1,5 +1,7 @@
 # RGB MoCap
 
+[简体中文说明](README.zh-CN.md)
+
 ![RGB MoCap workspace showing video tracking and a 3D motion preview](docs/images/rgbmocap-workspace.png)
 
 A native Windows app that turns video into editable human animation. Review and

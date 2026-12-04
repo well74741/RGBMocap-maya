@@ -267,11 +267,11 @@ class VideoView(QWidget):
         painter.fillRect(self.rect(), QColor(theme_color("#202020", "#f1f3f6") if self.frame is None else "#202020"))
         if self.frame is None:
             painter.setPen(QColor(theme_color("#afbdd2")))
-            painter.drawText(self.rect(), Qt.AlignCenter, "Open a video to begin\nMP4 · MOV · AVI")
+            painter.drawText(self.rect(), Qt.AlignCenter, "打开视频以开始\nMP4 · MOV · AVI")
             return
         if self.hide_video:
             painter.setPen(QColor(theme_color("#afbdd2")))
-            painter.drawText(self.rect(), Qt.AlignCenter, "Video is hidden for privacy")
+            painter.drawText(self.rect(), Qt.AlignCenter, "已隐藏视频以保护隐私")
             return
         rect = self.image_rect()
         angle=0. if self.external_mode else self.preview_rotation%360

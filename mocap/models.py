@@ -206,8 +206,13 @@ for _key, _file in SAM_MANUAL_FILES.items():
     MANUAL_DETAILS[_key] = dict(selection='facebook/sam-3d-body-dinov3 > ' + _file,
         location=_file,avoid='SAM image segmentation, SAM 3D Objects, standalone DINOv3 weights, or files from a different revision. Import each of the three supported SAM files in its own matching row.')
 
+YOLO_PUBLIC_RELEASE = 'https://github.com/ultralytics/assets/releases/download/v8.1.0/yolov8x.pt'
+
+
 def manual_download_page(key: str) -> str:
     model = BY_KEY[key]
+    if key == 'yolo':
+        return YOLO_PUBLIC_RELEASE
     body_pages = {'smplx':'https://smpl-x.is.tue.mpg.de/download.php',
                   'smplh':'https://download.is.tue.mpg.de/download.php?domain=mano&resume=1&sfile=smplh.tar.xz',
                   'mano_right':'https://download.is.tue.mpg.de/download.php?domain=mano&resume=1&sfile=mano_v1_2.zip',
@@ -226,17 +231,9 @@ def manual_download_page(key: str) -> str:
     return model.url
 
 
-def manual_instructions_html(key: str) -> str:
-    """Local download guidance with official, user-opened web links."""
-    from html import escape
+def manual_download_links(key: str) -> list[tuple[str, str]]:
+    """Links shared by the original and localized download guides."""
     model = BY_KEY[key]
-    fallback = ('Download the neutral body model from its official website, accept its terms, '
-        'extract the archive, then use Import to select ' + model.path.name + '.'
-        if key in {'smplx','smpl'} else
-        'Download ' + model.path.name + ' using the source links below. '
-        'Return to this row and choose Import to register the downloaded file. '
-        'Only the supported model version will pass validation.')
-    instructions = MANUAL_INSTRUCTIONS.get(key, fallback)
     links = [('Official website', model.url)]
     if key in {'smplx','smpl'}:
         links.append(('Download page (sign-in required)', manual_download_page(key)))
@@ -244,6 +241,8 @@ def manual_instructions_html(key: str) -> str:
         links.append(('MAMMA Data (registration and sign-in required)', 'https://mamma.is.tue.mpg.de/download.php'))
     if model.drive_id:
         links.append(('Download file: ' + model.path.name, 'https://drive.google.com/file/d/' + model.drive_id + '/view'))
+        if key == 'yolo':
+            links.append(('Ultralytics official release (same verified file): ' + model.path.name, YOLO_PUBLIC_RELEASE))
     elif model.download_url:
         links.append(('Download file: ' + model.path.name, model.download_url))
     if key == CAMCALIB_KEY:
@@ -262,6 +261,21 @@ def manual_instructions_html(key: str) -> str:
     if key in SAM_MANUAL_FILES:
         links.append(('Supported file: ' + SAM_MANUAL_FILES[key],
                       model.url + '/blob/' + SAM_REV + '/' + SAM_MANUAL_FILES[key]))
+    return links
+
+
+def manual_instructions_html(key: str) -> str:
+    """Original download guidance with official, user-opened web links."""
+    from html import escape
+    model = BY_KEY[key]
+    fallback = ('Download the neutral body model from its official website, accept its terms, '
+        'extract the archive, then use Import to select ' + model.path.name + '.'
+        if key in {'smplx','smpl'} else
+        'Download ' + model.path.name + ' using the source links below. '
+        'Return to this row and choose Import to register the downloaded file. '
+        'Only the supported model version will pass validation.')
+    instructions = MANUAL_INSTRUCTIONS.get(key, fallback)
+    links = manual_download_links(key)
     details = MANUAL_DETAILS.get(key, {})
     body = '<p><b>File to import:</b> <code>' + escape(model.path.name) + '</code></p>'
     if details.get('selection'):
@@ -419,10 +433,13 @@ def _receive_model(model, part, progress):
                 "Completed downloads are retained. Use "
                 "Manual Download / Import in the PVA-Net row to import an official local copy, "
                 "or retry Download All later. The app does not sign in.") from None
-        if key not in {"gvhmr", "hmr2", "vitpose"}:
+        if key not in {"yolo", "gvhmr", "hmr2", "vitpose"}:
             raise
-        # Same public mirror used by the official README-linked demo.
-        source = "https://huggingface.co/camenduru/GVHMR/resolve/main/" + model.relative.replace("=", "%3D")
+        # YOLO uses the matching official release if Drive is unavailable; the
+        # other files use the same public mirror as the README-linked GVHMR demo.
+        # The existing checkpoint SHA-256 is still mandatory below.
+        source = (YOLO_PUBLIC_RELEASE if key == 'yolo' else
+                  "https://huggingface.co/camenduru/GVHMR/resolve/main/" + model.relative.replace("=", "%3D"))
         with requests.get(source, stream=True, timeout=(30, 120)) as response:
             response.raise_for_status()
             receive(response)

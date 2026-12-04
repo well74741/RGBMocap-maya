@@ -36,7 +36,7 @@ class FaceWorkspace:
         if cache.closed:
             return
         if cache.error:
-            self.log.append('Face playback unavailable: ' + cache.error)
+            self.log.append('无法回放面部动作：' + cache.error)
         self._stream_frame = None
         self.update_face_overlay(refresh=True)
 
@@ -47,10 +47,10 @@ class FaceWorkspace:
     def neutral_face_person(self):
         item = self.people_list.currentItem()
         if item is not None and isinstance(item.data(Qt.UserRole), str):
-            raise ValueError('Select a person in the People list, rather than a character.')
+            raise ValueError('请在“跟踪”列表中选择人物，而不是导入的角色。')
         person = self.current_person()
         if person is None or not isinstance(person.get('id'), int):
-            raise ValueError('Select a person in the People list first.')
+            raise ValueError('请先在“跟踪”列表中选择人物。')
         return person
 
     def update_neutral_face_controls(self, archive):
@@ -64,11 +64,11 @@ class FaceWorkspace:
         except (ValueError, AttributeError):
             person, ident, ready = None, None, False
         frame = archive.neutral_frames.get(ident) if archive is not None else None
-        name = person.get('name', 'Person ' + str(ident)) if person else 'Face'
+        name = person.get('name', '人物 ' + str(ident)) if person else '面部'
         self.set_neutral_face.setEnabled(bool(ready))
         self.reset_neutral_face.setEnabled(bool(ready and frame is not None))
-        self.neutral_face_note.setText(name + (' · Neutral frame ' + str(frame + 1)
-                                               if frame is not None else ' · Neutral: Default'))
+        self.neutral_face_note.setText(name + (' · 中性表情帧：' + str(frame + 1)
+                                               if frame is not None else ' · 中性表情：默认'))
 
     def set_current_neutral_face(self):
         if self.busy or self.contact_saving:
@@ -78,27 +78,27 @@ class FaceWorkspace:
             root = self.face_project()
             archive = self.face_playback_archive(root)
             if archive is None:
-                raise ValueError('Wait for the saved face tracking data to load, or run Track Face first.')
+                raise ValueError('请等待已保存的面部跟踪数据加载完成，或先运行“面部跟踪”。')
             person = self.neutral_face_person()
             project, frame = self.project, self.motion_view.index
             if self.people_state:
                 if self.scene_data is None:
-                    raise ValueError('Wait for the people scene to load.')
+                    raise ValueError('请等待人物场景加载完成。')
                 current = self.scene_data.take_at(person['id'], self.motion_view.scene_time, self.project)
                 if current is None:
-                    raise ValueError('This person has no take at the current timeline position.')
+                    raise ValueError('此人物在时间线的当前位置没有动作片段。')
                 take, frame = current
                 project = take.project
             slot, sample, source = archive.resolve(project, frame, person=person['id'])
             if sample < 0 or sample != source:
-                raise ValueError('Choose a frame where this person’s face was tracked successfully, rather than a held expression.')
+                raise ValueError('请选择此人物面部跟踪成功的帧，不要选择沿用上一表情的帧。')
             self.stop_playback()
             set_neutral(archive, person['id'], int(source))
             self._stream_frame = None
             self.update_face_overlay(refresh=True)
-            self.status.setText(person.get('name', 'Person') + ' neutral face set at capture frame ' + str(source + 1) + '.')
+            self.status.setText(person.get('name', '人物') + '：已将采集帧 ' + str(source + 1) + ' 设为中性表情。')
         except (OSError, ValueError, KeyError, IndexError) as error:
-            self.status.setText('Cannot set neutral face: ' + str(error))
+            self.status.setText('无法设置中性表情：' + str(error))
 
     def reset_current_neutral_face(self):
         if self.busy or self.contact_saving:
@@ -112,9 +112,9 @@ class FaceWorkspace:
             reset_neutral(root, person['id'])
             self._stream_frame = None
             self.update_face_overlay(refresh=True)
-            self.status.setText(person.get('name', 'Person') + ' neutral face reset.')
+            self.status.setText(person.get('name', '人物') + '：已重置中性表情。')
         except (OSError, ValueError, KeyError) as error:
-            self.status.setText('Cannot reset neutral face: ' + str(error))
+            self.status.setText('无法重置中性表情：' + str(error))
 
     def update_face_overlay(self, refresh=False):
         enabled = self.track_face.isChecked()
@@ -148,7 +148,7 @@ class FaceWorkspace:
                 if job is not None:
                     self.start_jobs([job])
             except (OSError,ValueError) as error:
-                self.status.setText('Face tracking unavailable: '+str(error))
+                self.status.setText('面部跟踪不可用：'+str(error))
 
     def queue_face_after_reconstruction(self):
         if self.model_choice.currentData()=='vidihand2':
@@ -162,4 +162,4 @@ class FaceWorkspace:
             if job is not None:
                 self.jobs.append(job)
         except (OSError,ValueError) as error:
-            self.log.append('Face tracking unavailable: '+str(error))
+            self.log.append('面部跟踪不可用：'+str(error))

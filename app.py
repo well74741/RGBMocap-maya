@@ -30,7 +30,7 @@ def main():
             pass
     from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QIcon, QSurfaceFormat
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QLibraryInfo, QTimer, QTranslator
     from mocap.gui import MainWindow
     from mocap.theme import configure_application, load_appearance
     # QOpenGLWidget's private FBO format does not configure the top-level
@@ -40,6 +40,9 @@ def main():
     surface.setSwapInterval(0)
     QSurfaceFormat.setDefaultFormat(surface)
     app = QApplication(sys.argv[:1])
+    translator = QTranslator(app)
+    if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(translator)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "rgbmocap-icon.png")))
     configure_application(app, *load_appearance())
     window = MainWindow(args.video)

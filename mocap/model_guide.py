@@ -1,21 +1,17 @@
-"""Compact model comparison with recorded input and measurement conditions."""
-from PySide6.QtCore import Qt
+"""Chinese model comparison; measurements retain the upstream test conditions."""
 from PySide6.QtGui import QDesktopServices, QTextOption
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QPushButton, QTextBrowser, QVBoxLayout
 from .motion_tools import MOTION_TOOLS
 from .theme import appearance_style, set_appearance_style
 
-# exmr-eval-2026-10-22/summary-body.json, clip_01 (210 frames at 30 fps).
-# Historical processing-only runs; FlowHMR predates Fast SAM.
-# MAMMA: separate 413-frame/three-view manual run (SAM 2.1, VGGT, two people).
-# Time includes correction/preview; memory is measured across four inference workers.
 BENCHMARKS = {
-    'gvhmr': ('7s<br>1 video', '2m 01s', '5.08', '12.47'),
-    'flowhmr': ('7s<br>1 video', '2m 49s', '14.89', '22.19'),
-    'exmr': ('7s<br>1 video', '1m 08s', '11.32', '19.31'),
-    'mamma': ('13.8s<br>3 videos<br>2 people', '11m 52s', '6.47', '9.11'),
-    'prompthmr': ('14.1s<br>1 video<br>2 people', '3m 56s', '4.61', '8.74'),
-    'gemx': ('9.8s<br>1 video<br>1 person', '1m 44s', '3.48', '—'),
+    'gvhmr': ('7 秒<br>1 段视频', '2 分 01 秒', '5.08', '12.47'),
+    'flowhmr': ('7 秒<br>1 段视频', '2 分 49 秒', '14.89', '22.19'),
+    'exmr': ('7 秒<br>1 段视频', '1 分 08 秒', '11.32', '19.31'),
+    'mamma': ('13.8 秒<br>3 段视频<br>2 人', '11 分 52 秒', '6.47', '9.11'),
+    'prompthmr': ('14.1 秒<br>1 段视频<br>2 人', '3 分 56 秒', '4.61', '8.74'),
+    'gemx': ('9.8 秒<br>1 段视频<br>1 人', '1 分 44 秒', '3.48', '—'),
 }
 PROJECT_URLS = {
     'vidihand2': 'https://github.com/NTUYWANG103/ViDiHand',
@@ -27,23 +23,25 @@ PROJECT_URLS = {
     'gemx': 'https://github.com/NVlabs/GEM-X',
 }
 DESCRIPTIONS = {
-    'vidihand2': 'Tracks both hands and fingers in first-person video. Camera motion places the hands in 3D space and drives the head. See docs/FIRST_PERSON_ARMS.md.',
-    'prompthmr': 'Reconstructs multiple people together from one video. In our subjective tests, it could give more accurate relative placement and interactions, but overall motion quality was lower than ExMR. Contacts, depth and intersections can still be wrong. Fixed Camera is the default; optional Moving Camera uses masked DroidCalib + Metric3D, with a separate camera build and two additional models. Estimated tracking/scale can drift. People defaults to 2; 0 detects automatically, up to 8. Find person is not needed. Interaction Prompt defaults on; off follows the official default video path. Body motion uses SMPL-X. No finger tracking; untracked fingers use a fixed neutral pose. Supports the usual optional foot/hand contact correction, retargeting and FBX/BVH/Blender export. Requires Setup_PromptHMR.cmd and separate weights. Non-commercial scientific research license. See docs/models/PROMPTHMR.md.',
-    'mamma': 'Multi-view reconstruction of one or several people from two or more synchronized fixed-camera videos of the same performance. No fixed camera-count maximum; practical capacity depends on available RAM and VRAM. Detects people automatically; Find person is not needed. Uses SAM 2.1 masks and FP32 landmarks. Automatic cameras combine VGGT-Omega placement with GeoCalib background gravity before 3D fitting; manual calibration bypasses both. GeoCalib uses the base Flow support overlay and a shared checkpoint in Model Manager. Unreliable gravity needs manual calibration or clearer views; it does not fall back to the person as a vertical reference. Body and finger motion, original results and contact-corrected results are preserved. Best suited to views that complement each other; occlusion and bad masks can cause errors. Slower than single-video methods. Requires the separate Setup_MAMMA.cmd runtime and registered restricted-use models. See Model Manager > Runtime Setup and docs/MAMMA.md.',
-    'gvhmr': 'Lowest overall motion quality in our tests, but sometimes better for unusual poses such as backflips. '
-             'No native finger tracking. Optional HandFlow adds finger motion; FootMR refines ankles, and HTD refines body motion. These add processing time.',
-    'flowhmr': 'Slow, but the best overall motion quality in our tests. Tracks body and fingers without a separate hand add-on. Motion generation uses 256-query attention batches with FP32 and full temporal context, reducing VRAM especially for long clips. Fast SAM offers independent Adaptive Batching, GPU Hand Crops and default-on 4-Frame Hand Sampling. Four-frame hands interpolate intermediate features: tests reduced warm feature time by 41-49% and allocated VRAM from 5.43 to 4.21 GiB at batch 16, but finger accuracy, body/wrist motion and automatic contacts can change. Turn it off for every-frame hand inference. Automatic selects 1-16 spatial frames; Low Memory uses one and retains hand sampling. Whole-job gains vary because loading dominates short clips. Query size, hand interval, batches and OOM retries appear in Console and CMD. Optional Refine Camera Rotation changes camera display only. See docs/models/FLOWHMR.md.',
-    'exmr': 'Generally fast, with good motion quality in our tests. A practical choice for a first attempt. Tracks body and fingers together without a separate finger add-on. Optional Refine Camera Rotation validates small background-based corrections for camera display only; source motion is unchanged.',
-    'gemx': 'In our tests, GEM-X processed clips quickly, with relatively low overall motion quality. Use one fixed-camera video on Windows and trim it to 60 seconds or less. GEM-X automatically selects one primary person and reconstructs body and finger motion at 30 fps on the SOMA Native77 rig. Motion Correction supports editable foot and hand contacts on the Native77 rig and surface. Export the selected Native77 skeleton motion as FBX or BVH, export the surface and video in a Blender bundle, or retarget the motion to an imported character. The native source uses no SMPL models. Run Setup_GEMX.cmd after install.cmd, then prepare its public assets in Model Manager. Reuses ExMR Python with isolated inference packages. See docs/models/GEMX.md.',
+    'vidihand2': '从第一人称视频跟踪双手和手指，并依据相机运动确定手、头在三维空间的位置。详见 docs/FIRST_PERSON_ARMS.md。',
+    'prompthmr': ('从单段视频联合重建多人，有时更能还原相对位置及互动，但仍可能接触不准、深度有误或相互穿插。默认固定相机，也可单独安装移动相机所需组件。'
+                  '默认处理两人，设为 0 可自动检测，最多八人。使用 SMPL-X，不跟踪手指。需运行 Setup_PromptHMR.cmd 并准备权重，适用非商用科研许可。详见 docs/models/PROMPTHMR.md。'),
+    'mamma': ('使用两段或更多同步固定机位视频，适合不同视角相互补充的拍摄。自动检测人物，使用 SAM 2.1 遮罩；自动相机结合 VGGT-Omega 与 GeoCalib，'
+              '也可手动标定。支持身体和手指；保留原始和接触校正结果。需单独运行 Setup_MAMMA.cmd 及获取限制用途的模型。详见 docs/MAMMA.md。'),
+    'gvhmr': ('适合先验证单人身体动作流程。在原项目的主观测试中整体质量相对较低，但有时更适合后空翻等特殊动作。'
+              '可加选 HTD、FootMR 或 HandFlow，分别细化身体、脚踝、手指；会增加重量和处理时间。'),
+    'flowhmr': ('在原项目的主观测试中动作质量较好，但处理较慢。可直接追踪身体和手指。快速 SAM 提供自适应批处理、GPU 手部裁剪，以及每 4 帧采样手部。'
+                '每 4 帧插值可节省时间和显存，但可能改变手指精度、身体／手腕动作和自动接触时机。HaMeR 可进一步细化手指，默认关闭，需额外的 HaMeR 和 MANO 文件。详见 docs/models/FLOWHMR.md。'),
+    'exmr': ('在原项目测试中通常较快，整体动作质量较好，直接跟踪身体和手指。可选的相机旋转细化只改变相机显示，不改变源动作。'
+             '需要准备受访问限制的 SAM 3D Body 及注册的人体和手部文件。'),
+    'gemx': ('处理较快，原项目的主观测试中整体动作质量相对较低。在 Windows 上使用一段最多 60 秒的固定镜头，自动选一个主要人物。'
+             '30 fps 重建 SOMA Native77 身体与手部，可校正接触和导出 FBX、BVH 或 Blender。需运行 Setup_GEMX.cmd，源动作不使用 SMPL。详见 docs/models/GEMX.md。'),
 }
-
-
-DESCRIPTIONS['flowhmr'] += (' Optional HaMeR Finger Refinement aims to improve finger tracking accuracy and defaults off. It uses ExMR hand crops and Gaussian rotation smoothing, not ExMR learned HandMR inference. Only fingers are replaced; invalid crops retain FlowHMR hands. Slower and may still jitter. Enabling it also enables Fast SAM and 4-Frame Hand Sampling; HaMeR itself uses every frame. Shared HaMeR/MANO files are prepared in Model Manager, and the existing ExMR runtime runs this pass. Reconstruct 3D after changing it.')
 
 
 def guide_html(selected):
     descriptions = ''.join(
-        f'<p><b>{tool.label}</b> &nbsp; <a href="{PROJECT_URLS[key]}">Original project</a><br>'
+        f'<p><b>{tool.label}</b> &nbsp; <a href="{PROJECT_URLS[key]}">原始项目</a><br>'
         f'{DESCRIPTIONS[key]}</p>' for key, tool in MOTION_TOOLS.items())
     rows = ''.join(
         ('<tr bgcolor="#303f50">' if key == selected else '<tr>') +
@@ -54,50 +52,33 @@ def guide_html(selected):
 body { font-size:12px; } h3 { margin-top:15px; } a { color:#8ed2ff; }
 th { text-align:left; background-color:#333333; } td, th { padding:7px; }
 </style></head><body>
-<h3>Choosing a model</h3>
-<p>For real-time tracking, see <a href="https://github.com/toyxyz/rgbmocap_live">RGB MoCap Live</a>.</p>
-<p>These are subjective observations from our test videos, not a universal ranking or accuracy benchmark.
-Try another model if a particular movement looks wrong.</p>""" + descriptions + """
-<p><b>Find person</b> offers optional SAM 3.1 tracking for ExMR, FlowHMR and GVHMR. Start with the <code>person</code> prompt and optionally click people in the marking preview to keep their tracks. Run Setup_SAM31.cmd once and prepare the public FP16 weights in Model Manager. See docs/models/SAM31.md.</p>
-<p>File &gt; Export offers FBX, BVH and portable Blender projects for SMPL source motion. MAMMA also offers a whole-scene Blender bundle. GEM-X offers Native77 FBX, BVH and Blender exports. Keep exported video/mesh folders together.</p>
-<p><b>Resource Safety</b> defaults on below Resource Mode. On retains low-RAM stopping and the PyTorch VRAM allocation limit. Off bypasses these limits; Automatic batching, supported Low Memory paths and actual allocation-error handling remain. The preference is saved locally, separately from projects. See docs/PERFORMANCE.md for details.</p>
-<h3>Recorded processing time and memory</h3>
+<h3>选择动捕模型</h3>
+<p>如需实时跟踪，可查看 <a href="https://github.com/toyxyz/rgbmocap_live">RGB MoCap Live</a>。</p>
+<p>下面是项目方的测试观察，不是普遍排名或准确性基准。遇到个别动作表现不佳时，可尝试另一种模型。</p>""" + descriptions + """
+<p>ExMR、FlowHMR 和 GVHMR 的人物查找可选用 SAM 3.1。运行 Setup_SAM31.cmd 并在模型管理器准备权重。默认提示词为 <code>person</code>，可在预览中点击想保留的人物。</p>
+<p>从「文件 → 导出」可将 SMPL 源动作导出为 FBX、BVH 或便携 Blender 项目。MAMMA 可打包全场景；GEM-X 可导出 Native77。请保持导出的视频和网格目录在一起。</p>
+<p>资源保护默认开启，保留内存余量检查和显存分配限制；关闭后仍使用自适应批处理及实际内存分配错误处理。偏好独立于项目，详见 docs/PERFORMANCE.md。</p>
+<h3>实测耗时与内存</h3>
 <table width="98%" border="0" cellspacing="1" cellpadding="7">
-<tr><th>Model</th><th>Input</th><th>Processing time</th><th>Peak VRAM (GiB)</th><th>Peak RAM (GiB)</th></tr>""" + rows + """</table>
-<p>Test PC: RTX 5090 32 GB · Ryzen 9 9950X · 96 GB RAM.</p>
-<p>GVHMR: HTD + FootMR + HandFlow on. FlowHMR: original SAM; today's Fast SAM can
-be faster. These three models used the same seven-second clip; their times exclude
-tracking, app correction and preview/export.</p>
-<p>MAMMA used a different clip: three synchronized videos resized within 1920×1080,
-two people and 413 frames at 30 fps. Its time includes preparation, correction and preview;
-memory covers masks, landmarks, VGGT and 3D fitting. This is not a direct speed comparison.
-That row predates direct SAM video input. New paired four-view tests skipped intermediate
-RGB PNGs and cut mask-stage time by 17–21% with nearly unchanged RAM/VRAM and identical
-masks; this is not a whole-job speedup. See docs/MAMMA.md and docs/PERFORMANCE.md.</p>
-<p>PromptHMR used 422 frames at 30 fps, one fixed-camera video and two people, with
-Interaction Prompt and app correction on. Time includes tracking, native inference,
-post-optimization, correction and preview/bone preparation; writing public FBX files is excluded.
-Its peak reserved CUDA memory was 7.83 GiB. It used a different clip from the older three-model test.</p>
-<p>GEM-X used a separate 294-frame fixed-camera clip. Its time includes model verification, video preparation, inference and SOMA mesh evaluation. Peak RAM was not recorded for this run.</p>
-<p>VRAM is peak PyTorch allocated memory, not total GPU usage. ExMR/FlowHMR/GVHMR RAM is
-peak private memory; MAMMA/PromptHMR RAM is peak worker working set. The older four-model
-measurements predate the latest Low Memory changes. These are not minimum requirements.
-Results vary by input and PC.</p>
-<p>Offline reconstruction models offer Motion Correction for foot and hand contacts. It reduces sliding after pose estimation.</p></body></html>"""
+<tr><th>模型</th><th>输入</th><th>处理时间</th><th>峰值显存（GiB）</th><th>峰值内存（GiB）</th></tr>""" + rows + """</table>
+<p>测试设备：RTX 5090 32 GB · Ryzen 9 9950X · 96 GB 内存。</p>
+<p>GVHMR、FlowHMR、ExMR 使用同一段 7 秒视频，不含跟踪、软件校正和预览／导出耗时；GVHMR 开启 HTD、FootMR 和 HandFlow，FlowHMR 使用原版 SAM。MAMMA、PromptHMR 和 GEM-X 的输入和统计范围各不相同，不能直接比较速度。</p>
+<p>显存为 PyTorch 峰值分配量，不是 GPU 总用量。此表不是最低配置；数据随输入与硬件而异。完整验证条件见 docs/PERFORMANCE.md 和 docs/VALIDATION.md。</p>
+<p>离线重建可用动作校正处理手脚接触，以减少姿态估计后的滑动。</p></body></html>"""
     return appearance_style(html)
 
 
 class ModelGuideDialog(QDialog):
     def __init__(self, parent, selected):
         super().__init__(parent)
-        self.setWindowTitle('Motion Model Guide')
+        self.setWindowTitle('动捕模型指南')
         self.setMinimumSize(360, 260)
         area = self.screen().availableGeometry()
         self.resize(min(740, max(360, area.width()-80)),
                     min(540, max(260, area.height()-100)))
         layout = QVBoxLayout(self)
         self.browser = QTextBrowser()
-        self.browser.setAccessibleName('Motion model descriptions and short-clip benchmarks')
+        self.browser.setAccessibleName('动捕模型说明和短片段测试结果')
         set_appearance_style(self.browser, 'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:6px; }')
         self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.browser.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -108,6 +89,6 @@ class ModelGuideDialog(QDialog):
         self.browser.setHtml(guide_html(selected))
         layout.addWidget(self.browser)
         actions = QHBoxLayout(); actions.addStretch()
-        close = QPushButton('Close'); close.clicked.connect(self.accept)
-        close.setToolTip('Close the model guide.')
+        close = QPushButton('关闭'); close.clicked.connect(self.accept)
+        close.setToolTip('关闭模型指南。')
         actions.addWidget(close); layout.addLayout(actions)

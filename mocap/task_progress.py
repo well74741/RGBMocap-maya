@@ -3,8 +3,10 @@ from collections import OrderedDict
 import math
 
 
-def duration(seconds):
+def duration(seconds, *, chinese=False):
     seconds=max(0,math.ceil(seconds));minutes,seconds=divmod(seconds,60);hours,minutes=divmod(minutes,60)
+    if chinese:
+        return f'{hours} 小时 {minutes:02d} 分' if hours else f'{minutes} 分 {seconds:02d} 秒' if minutes else f'{seconds} 秒'
     return f'{hours}h {minutes:02d}m' if hours else f'{minutes}m {seconds:02d}s' if minutes else f'{seconds}s'
 
 
@@ -45,17 +47,18 @@ class TaskProgress:
             if success:self.completed+=1
         self.active=False
 
-    def status(self,now,queued):
+    def status(self,now,queued,*,chinese=False):
         elapsed=max(0,now-self.started)
         count=self.completed+1+len(queued)
-        prefix=f'Step {self.completed+1}/{count}'
+        prefix=f'{"步骤" if chinese else "Step"} {self.completed+1}/{count}'
         measured=self.total>0 and self.current>0
         percent=min(100,round(100*self.current/self.total)) if measured else None
-        left=None;scope='Step'
+        left=None;scope='本步骤' if chinese else 'Step'
+        estimating='估算剩余时间…' if chinese else 'Remaining: estimating'
         if measured and self.current>=self.total:
-            state='Finalizing';left_text='Remaining: estimating'
+            state='正在收尾' if chinese else 'Finalizing';left_text=estimating
         else:
-            state=f'{percent}%' if percent is not None else 'Working'
+            state=f'{percent}%' if percent is not None else ('处理中' if chinese else 'Working')
             # An old rate must not keep promising the same deadline in a stall.
             if self.rate and self.total>self.current and now-self.samples[-1][0]<=10:
                 left=(self.total-self.current)/self.rate
@@ -64,6 +67,12 @@ class TaskProgress:
             if job_left is not None and job_left<1:job_left=None
             estimates=[estimate if estimate is not None else self.history.get(key) for key,estimate in queued]
             if job_left is not None and all(e is not None for e in estimates):
-                left=job_left+sum(estimates);scope='Total'
-            left_text=f'{scope} left ~{duration(left)}' if left is not None else 'Remaining: estimating'
-        return f'{prefix} · {state} · {left_text} · Elapsed {duration(elapsed)}',percent
+                left=job_left+sum(estimates);scope='全部任务' if chinese else 'Total'
+            if left is None:
+                left_text=estimating
+            elif chinese:
+                left_text=f'{scope}剩余约 {duration(left, chinese=True)}'
+            else:
+                left_text=f'{scope} left ~{duration(left)}'
+        elapsed_label='已用' if chinese else 'Elapsed'
+        return f'{prefix} · {state} · {left_text} · {elapsed_label} {duration(elapsed, chinese=chinese)}',percent

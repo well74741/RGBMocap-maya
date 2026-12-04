@@ -1,7 +1,7 @@
 """Application appearance and installation-local preferences."""
 import re
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, Qt
 from PySide6.QtGui import QColor, QFont, QPalette, QFontDatabase
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QMessageBox, QVBoxLayout, QWidget)
@@ -101,7 +101,7 @@ QComboBox QAbstractItemView,QTextEdit,QTableWidget { selection-color:#ffffff; }
 DEFAULT_THEME = 'dark'
 DEFAULT_SCALE = 100
 UI_SCALES = (75, 90, 100, 110, 125, 150, 175, 200)
-THEMES = (('Dark', 'dark'), ('Light', 'light'))
+THEMES = (('深色', 'dark'), ('浅色', 'light'))
 
 
 def load_appearance():
@@ -157,25 +157,34 @@ def set_appearance_style(widget, style):
     widget.setStyleSheet(appearance_style(style))
 
 
+def show_dialog_warning(parent, title, text):
+    warning = QMessageBox(QMessageBox.Icon.Warning, title, text, QMessageBox.StandardButton.Ok, parent)
+    warning.setTextFormat(Qt.TextFormat.PlainText)
+    warning.button(QMessageBox.StandardButton.Ok).setText('确定')
+    warning.exec()
+
+
 class AppearanceDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle('Settings')
+        self.setWindowTitle('设置')
         self.theme = QComboBox()
         for label, value in THEMES:
             self.theme.addItem(label, value)
         self.scale = QComboBox()
         for value in UI_SCALES:
             self.scale.addItem(f'{value}%', value)
-        self.scale.setToolTip('Scales text, buttons and panels relative to the display scale.')
+        self.scale.setToolTip('在系统显示缩放的基础上，调整文字、按钮和面板的大小。')
 
         form = QFormLayout()
-        form.addRow('Theme', self.theme)
-        form.addRow('UI Scale', self.scale)
+        form.addRow('主题', self.theme)
+        form.addRow('界面缩放', self.scale)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        self.default_button = buttons.addButton('Default', QDialogButtonBox.ButtonRole.ResetRole)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('确定')
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        self.default_button = buttons.addButton('恢复默认设置', QDialogButtonBox.ButtonRole.ResetRole)
         self.default_button.clicked.connect(lambda: self.set_choices(DEFAULT_THEME, DEFAULT_SCALE))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -195,7 +204,7 @@ class AppearanceDialog(QDialog):
             try:
                 update({'ui_theme': values[0], 'ui_scale': values[1]})
             except (OSError, ValueError) as error:
-                QMessageBox.warning(self, 'Settings', f'Could not save settings.\n{error}')
+                show_dialog_warning(self, '设置', f'无法保存设置。\n{error}')
                 return
         super().accept()
 

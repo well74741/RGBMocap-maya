@@ -12,7 +12,7 @@ class MarkingFrame(QWidget):
         self.image = image
         self.points = []
         self.setMinimumSize(280, 200)
-        self.setAccessibleName('Frame for marking people')
+        self.setAccessibleName('人物标记画面')
 
     def image_rect(self):
         size = self.image.size().scaled(self.size(), Qt.KeepAspectRatio)
@@ -47,25 +47,26 @@ class MarkingFrame(QWidget):
 class PromptDialog(QDialog):
     def __init__(self, parent, image, prompt):
         super().__init__(parent)
-        self.setWindowTitle('Find person with SAM 3.1')
+        self.setWindowTitle('用 SAM 3.1 查找人物')
         self.resize(620, 640)
         layout = QVBoxLayout(self)
-        text = QLabel('Enter a text prompt. To keep only specific people, click once on each person in this frame. '
-                      'With no markers, all matches are tracked. Right-click to undo the last marker.')
+        text = QLabel('输入文字提示词（默认：person）。若只想跟踪指定人物，请在当前画面中逐个点击标记。'
+                      '不添加标记则跟踪所有匹配的人物。右键点击可撤销上一个标记。')
         text.setWordWrap(True)
         layout.addWidget(text)
         self.prompt = QLineEdit(prompt)
         self.prompt.setMaxLength(256)
         self.prompt.setPlaceholderText('person')
-        self.prompt.setAccessibleName('Tracking text prompt')
+        self.prompt.setAccessibleName('跟踪提示词')
         layout.addWidget(self.prompt)
         self.frame = MarkingFrame(image)
         layout.addWidget(self.frame, 1)
-        clear = QPushButton('Clear Markers')
+        clear = QPushButton('清除标记')
         clear.clicked.connect(self.frame.clear)
         layout.addWidget(clear)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText('Track')
+        buttons.button(QDialogButtonBox.Ok).setText('跟踪')
+        buttons.button(QDialogButtonBox.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

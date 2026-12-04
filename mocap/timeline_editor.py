@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QSlider, QSizePolicy, QStyle
 from .theme import current_appearance, theme_color, ui_px
-from .footlock_editor import BODY_SUMMARY_LABEL, FootLockEditor
+from .footlock_editor import BODY_SUMMARY_LABEL, CONTACT_LABELS, FootLockEditor
 
 
 class TimelineSlider(FootLockEditor,QSlider):
@@ -41,7 +41,7 @@ class TimelineSlider(FootLockEditor,QSlider):
 
     def refresh_appearance(self):
         metrics=self.fontMetrics()
-        self.LEFT=max(ui_px(95),metrics.horizontalAdvance('R thigh / seat')+ui_px(16),
+        self.LEFT=max(ui_px(95),max(map(metrics.horizontalAdvance,CONTACT_LABELS))+ui_px(16),
                       metrics.horizontalAdvance(BODY_SUMMARY_LABEL)+ui_px(34))
         self.RIGHT= max(ui_px(14), self.contact_scroll.style().pixelMetric(QStyle.PM_ScrollBarExtent))
         self.TRACK_TOP, self.TRACK_HEIGHT = ui_px(28), ui_px(26)
@@ -251,7 +251,7 @@ class TimelineSlider(FootLockEditor,QSlider):
             step = next((v * power for v in (1, 2, 5, 10) if v * power >= target), power * 10)
             first = math.ceil((self.view_start + 1) / step) * step - 1
             row_height = self.TRACK_HEIGHT
-            rows = ((0, "Video", "#6289ad"), (1, "Motion", (self.person_color or "#6aa186") if self.has_motion else "#303030"))
+            rows = ((0, "视频", "#6289ad"), (1, "动作", (self.person_color or "#6aa186") if self.has_motion else "#303030"))
             # Rows keep an editor-like height; extra panel space is available
             # below them for future channels rather than stretching controls.
             for row, label, color in rows:
@@ -278,7 +278,7 @@ class TimelineSlider(FootLockEditor,QSlider):
                 p.drawLine(QPointF(x, self.RULER_HEIGHT),QPointF(x,self.height()))
             p.restore()
             p.setPen(QColor(theme_color("#999999")))
-            p.drawText(ui_px(9), ui_px(17), "Frame")
+            p.drawText(ui_px(9), ui_px(17), "帧")
             for frame in range(first,math.ceil(self.view_start+self.span())+1,step):
                 x = self.frame_x(frame)
                 p.setPen(QColor(theme_color("#b3b3b3")))
@@ -288,7 +288,10 @@ class TimelineSlider(FootLockEditor,QSlider):
                 p.setPen(QColor(theme_color("#aaaaaa")))
                 p.drawText(QRectF(ui_px(8), y, ui_px(53), row_height), Qt.AlignVCenter, label)
                 p.setPen(QColor(theme_color("#b1b9c1" if row == 0 else "#aebeb4")))
-                text = self.video_track_label if row == 0 else ((self.person_name or "Body animation") if self.has_motion else "No motion data")
+                if row == 0:
+                    text = "源片段" if self.video_track_label == "Source clip" else self.video_track_label
+                else:
+                    text = (self.person_name or "身体动画") if self.has_motion else "没有动作数据"
                 left, right = self.clip_edges() if row == 0 else (self.LEFT, self.width() - self.RIGHT)
                 left, right = max(self.LEFT, left), min(self.width() - self.RIGHT, right)
                 p.drawText(QRectF(left + 12, y, max(0, right - left - 24), row_height), Qt.AlignVCenter, text)

@@ -21,8 +21,8 @@ from .storage import atomic_json
 from .viewer import VideoView
 
 
-SAM_POINT_HELP = ('Click to include, Alt-click to exclude, or right-click to remove a point. '
-                  'Shift-drag marks a region. Click Track Mask to run SAM 3.1.')
+SAM_POINT_HELP = ('点击可添加包含点，Alt+点击可添加排除点，右键点击可移除标记点。'
+                  '按住 Shift 拖动可标记区域。点击“跟踪遮罩”以运行 SAM 3.1。')
 
 
 class MaskView(VideoView):
@@ -137,7 +137,7 @@ class MaskView(VideoView):
             painter.drawLine(points[0], points[1])
             painter.setPen(QPen(QColor('#7ae8f1'), 2))
             painter.drawLine(points[0], points[1])
-        role_labels = {'Sphere': ('Center',), 'Rod': ('Grip', 'Tip')}.get(self.kind, ())
+        role_labels = {'Sphere': ('中心',), 'Rod': ('握持点', '末端')}.get(self.kind, ())
         for index, point in enumerate(points):
             label = role_labels[index] if index < len(role_labels) else str(index+1)
             painter.setBrush(QColor('#7ae8f1'))
@@ -154,7 +154,7 @@ class ObjectTrackingDialog(QDialog):
     def __init__(self, owner, context):
         super().__init__(owner)
         self.owner, self.context = owner, context
-        self.setWindowTitle('Object Tracking')
+        self.setWindowTitle('物体跟踪')
         self.resize(820, 650)
         self.temp = TemporaryDirectory(prefix='rgbmocap-object-')
         self.folder = Path(self.temp.name)
@@ -170,7 +170,9 @@ class ObjectTrackingDialog(QDialog):
         self.completed = self.cancelled = self.got_complete = False
         self.last_error = ''
         self.shape = QComboBox()
-        self.shape.addItems(list(POSE_POINT_COUNTS))
+        shape_labels = {'Sphere': '球体', 'Rod': '杆状物', 'Box': '盒体'}
+        for kind in POSE_POINT_COUNTS:
+            self.shape.addItem(shape_labels.get(kind, kind), kind)
         self.status = QLabel(SAM_POINT_HELP)
         self.status.setWordWrap(True)
         self.video = MaskView()
@@ -186,43 +188,43 @@ class ObjectTrackingDialog(QDialog):
         self.slider.setRange(0, context['frames']-1)
         self.slider.valueChanged.connect(self.video.seek)
         self.frame_label = QLabel('')
-        self.play = QPushButton('Play')
+        self.play = QPushButton('播放')
         self.play.clicked.connect(self.toggle_play)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.play_tick)
         transport = QHBoxLayout()
         transport.addWidget(self.play)
-        for name, delta in (('Previous Frame', -1), ('Next Frame', 1)):
+        for name, delta in (('上一帧', -1), ('下一帧', 1)):
             button = QPushButton(name)
             button.clicked.connect(lambda checked=False, step=delta: self.step(step))
             transport.addWidget(button)
         transport.addWidget(self.frame_label)
         transport.addStretch()
-        self.mask_toggle = QPushButton('Show Mask')
+        self.mask_toggle = QPushButton('显示遮罩')
         self.mask_toggle.setCheckable(True)
         self.mask_toggle.setChecked(True)
         self.mask_toggle.toggled.connect(self.toggle_mask)
         transport.addWidget(self.mask_toggle)
         self.point_mode = QComboBox()
-        self.point_mode.addItems(['SAM Points', 'MoSE3 Points'])
+        self.point_mode.addItems(['SAM 标记点', 'MoSE3 标记点'])
         self.point_mode.currentIndexChanged.connect(self.change_point_mode)
-        self.shape.currentTextChanged.connect(self.change_shape)
+        self.shape.currentIndexChanged.connect(lambda index: self.change_shape(self.shape.itemData(index)))
         transport.addWidget(self.point_mode)
         layout = QVBoxLayout(self)
         form = QHBoxLayout()
-        form.addWidget(QLabel('Shape'))
+        form.addWidget(QLabel('形状'))
         form.addWidget(self.shape)
-        self.size_frame = QPushButton('Size Reference · Frame 1')
+        self.size_frame = QPushButton('尺寸参考 · 第 1 帧')
         self.size_frame.clicked.connect(self.choose_reference)
         form.addWidget(self.size_frame)
         self.hint = QLineEdit()
-        self.hint.setPlaceholderText('Object description (optional)')
+        self.hint.setPlaceholderText('物体描述（可选）')
         self.hint.setMaxLength(128)
-        self.hint.setToolTip('Describe the target if a point alone does not produce a mask. Shift-drag can add a region.')
+        self.hint.setToolTip('如果只用标记点无法生成遮罩，请描述目标。也可按住 Shift 拖动以添加区域。')
         self.hint.textEdited.connect(self.invalidate_mask)
         form.addWidget(self.hint, 1)
         form.addStretch()
-        self.clear_marks = QPushButton('Clear Points')
+        self.clear_marks = QPushButton('清除标记点')
         self.clear_marks.clicked.connect(self.reset_points)
         form.addWidget(self.clear_marks)
         layout.addLayout(form)
@@ -234,13 +236,13 @@ class ObjectTrackingDialog(QDialog):
         self.progress.hide()
         layout.addWidget(self.progress)
         controls = QHBoxLayout()
-        self.mask_button = QPushButton('Track Mask')
+        self.mask_button = QPushButton('跟踪遮罩')
         self.mask_button.clicked.connect(lambda: self.start('mask'))
-        self.track_button = QPushButton('Track 3D')
+        self.track_button = QPushButton('3D 跟踪')
         self.track_button.clicked.connect(lambda: self.start('track'))
-        self.add_button = QPushButton('Add Object')
+        self.add_button = QPushButton('添加物体')
         self.add_button.clicked.connect(self.add_object)
-        self.cancel = QPushButton('Close')
+        self.cancel = QPushButton('关闭')
         self.cancel.clicked.connect(self.reject)
         for button in (self.mask_button, self.track_button, self.add_button, self.cancel):
             controls.addWidget(button)
@@ -265,14 +267,14 @@ class ObjectTrackingDialog(QDialog):
         self.mask_toggle.setEnabled(have_mask)
         for widget in (self.shape, self.size_frame, self.clear_marks, self.hint):
             widget.setEnabled(editable)
-        self.cancel.setText('Close' if idle else 'Cancel Job')
+        self.cancel.setText('关闭' if idle else '取消任务')
 
     def presented(self, index):
-        self.frame_label.setText(f'{index+1} / {self.context["frames"]}')
+        self.frame_label.setText(f'帧 {index+1} / {self.context["frames"]}')
         if self.video.data is not None:
             packed, _, _ = self.video.data
             if 0 <= index < len(packed):
-                self.frame_label.setText(self.frame_label.text() + (' · Mask' if packed[index].any() else ' · Missing mask'))
+                self.frame_label.setText(self.frame_label.text() + (' · 有遮罩' if packed[index].any() else ' · 缺少遮罩'))
 
     def step(self, delta):
         self.pause()
@@ -280,7 +282,7 @@ class ObjectTrackingDialog(QDialog):
 
     def pause(self):
         self.timer.stop()
-        self.play.setText('Play')
+        self.play.setText('播放')
 
     def toggle_play(self):
         if self.timer.isActive():
@@ -290,7 +292,7 @@ class ObjectTrackingDialog(QDialog):
             self.slider.setValue(0)
         self.anchor, self.started = self.slider.value(), monotonic()
         self.timer.start(15)
-        self.play.setText('Pause')
+        self.play.setText('暂停')
 
     def play_tick(self):
         frame = self.anchor + int((monotonic()-self.started) * self.context['fps'])
@@ -342,29 +344,29 @@ class ObjectTrackingDialog(QDialog):
 
     def pose_help(self):
         instruction = {
-            'Sphere': 'Mark the center of the ball. Add up to four optional points on its visible surface.',
-            'Rod': 'Mark the grip, then the far tip. Add up to six optional points along the rod.',
-            'Box': 'Mark 3–8 visible corners or surface features spread across the box.',
+            'Sphere': '标记球体中心。可在可见表面上再标记最多 4 个点。',
+            'Rod': '先标记握持点，再标记远端。可沿杆状物再标记最多 6 个点。',
+            'Box': '在盒体上分散标记 3–8 个可见的角点或表面特征点。',
         }[self.video.kind]
-        self.status.setText(instruction + ' Right-click to undo a point on this frame.')
+        self.status.setText(instruction + '右键点击可撤销当前帧上的标记点。')
 
     def mark_pose_point(self, frame, point):
         packed, height, width = self.video.data
         mask = mask_at(packed, height, width, frame)
         snapped = snap_to_mask(mask, point)
         if snapped is None:
-            self.status.setText('Click inside the SAM mask or move to a frame where the object is visible.')
+            self.status.setText('请点击 SAM 遮罩内的区域，或切换到能看到物体的帧。')
             return
         points = self.video.pose_points.setdefault(frame, [])
         if len(points) >= POSE_POINT_COUNTS[self.video.kind][1]:
-            self.status.setText('This frame has the maximum number of points. Right-click to replace the last one.')
+            self.status.setText('当前帧已达到标记点数量上限。右键点击可撤销最后一个点，再重新标记。')
             return
         if snapped in points:
-            self.status.setText('Choose a different position on the mask.')
+            self.status.setText('请在遮罩上选择其他位置。')
             return
         points.append(snapped)
         if self.video.kind == 'Box' and len(points) >= 3 and not pose_points_ready('Box', points):
-            self.status.setText('Place a point away from the line formed by the other points.')
+            self.status.setText('请将标记点放在其他点所形成的直线之外。')
         else:
             self.pose_help()
         self.video.update()
@@ -396,7 +398,7 @@ class ObjectTrackingDialog(QDialog):
         self.video.pose_points.clear()
         self.point_mode.setCurrentIndex(0)
         unseeded = self.unseeded_exclusions()
-        self.status.setText(f'Add an include point or region on frame {min(unseeded)+1} to use its red points.'
+        self.status.setText(f'请在第 {min(unseeded)+1} 帧添加包含点或区域，红色排除点才会生效。'
                             if unseeded else SAM_POINT_HELP)
         self.video.update()
         self.presented(self.video.index)
@@ -417,16 +419,16 @@ class ObjectTrackingDialog(QDialog):
     def choose_reference(self):
         self.pause()
         self.reference = self.video.index
-        self.size_frame.setText(f'Size Reference · Frame {self.reference+1}')
+        self.size_frame.setText(f'尺寸参考 · 第 {self.reference+1} 帧')
 
     def add_object(self):
         self.completed = False
         self.reference = None
-        self.size_frame.setText('Size Reference · Frame 1')
+        self.size_frame.setText('尺寸参考 · 第 1 帧')
         self.hint.clear()
         self.point_mode.setCurrentIndex(0)
         self.reset_points()
-        self.status.setText('Click the next object, then click Track Mask.')
+        self.status.setText('点击下一个物体，然后点击“跟踪遮罩”。')
         self.progress.hide()
 
     def start(self, stage):
@@ -434,14 +436,14 @@ class ObjectTrackingDialog(QDialog):
         try:
             exe = runtime_root() / 'runtime_exmr' / 'python.exe'
             if not exe.is_file():
-                raise ValueError('The ExMR runtime is missing. Run install.cmd before object tracking.')
+                raise ValueError('缺少 ExMR 运行环境。请先运行 install.cmd，再跟踪物体。')
             if stage == 'mask':
                 from .sam31_runtime import location
                 location(runtime_root())
             else:
                 mose3_assets()
                 if not self.video.data[0][self.reference or 0].any():
-                    raise ValueError('No mask at the size reference. Go to a visible frame and click Size Reference.')
+                    raise ValueError('尺寸参考帧没有遮罩。请切换到物体可见的帧并点击“尺寸参考”。')
                 np.save(self.folder/'body.npy', self.context['body'], allow_pickle=False)
             request = {key: self.context[key] for key in ('video', 'frames', 'fps', 'width', 'height', 'K', 'camera_to_world')}
             if 'camera_displacement' in self.context:
@@ -451,7 +453,7 @@ class ObjectTrackingDialog(QDialog):
                 points.setdefault(frame, [[x+width/2, y+height/2]])
             request.update(points=points, negative_points=self.video.negative_points,
                            regions=self.video.regions, hint=self.hint.text().strip(),
-                           kind=self.shape.currentText(), reference=self.reference, mose_points=self.video.pose_points)
+                           kind=self.shape.currentData(), reference=self.reference, mose_points=self.video.pose_points)
             atomic_json(self.folder/'request.json', request)
         except (RuntimeError, OSError, ValueError) as error:
             self.status.setText(str(error))
@@ -464,7 +466,7 @@ class ObjectTrackingDialog(QDialog):
         self.last_error = ''
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.status.setText('Starting object tracking…')
+        self.status.setText('正在启动物体跟踪…')
         self.sync()
         self.process.start(str(exe), ['-I', '-X', 'utf8', '-B', '-u', str(ROOT/'object_worker_boot.py'),
                                        stage, str(self.folder)])
@@ -481,7 +483,7 @@ class ObjectTrackingDialog(QDialog):
             try:
                 event = json.loads(line[len(b'@@MOCAP@@'):])
             except ValueError as error:
-                self.owner.log.append(f'Invalid object worker event. {error}')
+                self.owner.log.append(f'物体跟踪进程报告了无效事件：{error}')
                 continue
             message = event.get('message')
             if message:
@@ -520,9 +522,9 @@ class ObjectTrackingDialog(QDialog):
             return
         try:
             if self.cancelled:
-                raise ValueError('Object tracking cancelled.')
+                raise ValueError('已取消物体跟踪。')
             if code or not self.got_complete:
-                raise ValueError(self.last_error or f'Object worker exited with code {code}.')
+                raise ValueError(self.last_error or f'物体跟踪进程已退出，退出代码：{code}。')
             if stage == 'mask':
                 self.video.data = read_masks(self.folder)
                 self.video.pose_points.clear()
@@ -534,7 +536,7 @@ class ObjectTrackingDialog(QDialog):
             else:
                 record = self.owner.publish_object(self.context, self.folder, self.request)
                 self.completed = True
-                self.status.setText(f'{record["name"]} is ready in the 3D viewport.')
+                self.status.setText(f'可在 3D 视口查看 {record["name"]}。')
             self.progress.setRange(0, 100)
             self.progress.setValue(100)
         except (OSError, ValueError, KeyError, RuntimeError) as error:
@@ -630,14 +632,14 @@ class ObjectWorkspace:
             project = safe_child(root, self.scene_data.reference['anchor'])
         data = load(project, self.people_root)
         if not data or data['model'] != 'flowhmr':
-            raise ValueError('Object tracking requires a saved FlowHMR camera.')
+            raise ValueError('跟踪物体需要已保存的 FlowHMR 相机。')
         if not data['static_camera']:
             from .flow_camera import saved_camera_options
             manifest = json.loads((root/'project.json').read_text(encoding='utf-8'))
             if not saved_camera_options(root, manifest).get('vggt_opt', True):
-                raise ValueError('Enable VGGT-Ω OPT and reconstruct the moving-camera clip for object tracking.')
+                raise ValueError('请启用 VGGT-Ω OPT 并重建移动相机片段，再跟踪物体。')
             if data['cameras'][0]['displacement'] is None:
-                raise ValueError('The saved FlowHMR camera has no displacement track.')
+                raise ValueError('已保存的 FlowHMR 相机没有位移轨迹。')
         return data
 
     def object_context(self):
@@ -645,19 +647,19 @@ class ObjectWorkspace:
         root = self.object_root()
         people = self.object_people()
         if root is None or not people:
-            raise ValueError('Reconstruct a person with FlowHMR first.')
+            raise ValueError('请先使用 FlowHMR 重建人物。')
         data = self.object_camera()
         manifest = json.loads((root/'project.json').read_text(encoding='utf-8'))
         camera = data['cameras'][0]
         video = root/'input.mp4'
         frames, width, height, fps, start = (manifest[key] for key in ('frames', 'width', 'height', 'fps', 'start'))
         if not video.is_file() or not 1 <= frames <= MAX_FRAMES:
-            raise ValueError(f'Object tracking needs a prepared working clip of up to {MAX_FRAMES} frames.')
+            raise ValueError(f'跟踪物体需要已准备好的工作片段，最多 {MAX_FRAMES} 帧。')
         moving = not data['static_camera']
         if moving:
             indices = np.rint((start+np.arange(frames)/fps-camera['start'])*camera['fps']).astype(int)
             if indices.min() < 0 or indices.max() >= len(camera['matrices']):
-                raise ValueError('The saved camera path does not cover this working clip.')
+                raise ValueError('已保存的相机轨迹未覆盖此工作片段。')
             world_to_camera = camera['matrices'][indices]
             displacement = camera['displacement'][indices].copy()
             displacement -= displacement[0]
@@ -690,18 +692,18 @@ class ObjectWorkspace:
         root = self.object_root()
         reason = ''
         if root is None or not self.object_people():
-            reason = 'Reconstruct a person with FlowHMR first.'
+            reason = '请先使用 FlowHMR 重建人物。'
         else:
             try:
                 from .flow_camera import saved_camera_options
                 manifest = json.loads((root/'project.json').read_text(encoding='utf-8'))
                 options = saved_camera_options(root, manifest)
                 if options.get('camera_interval', 0) != -1 and not options.get('vggt_opt', True):
-                    reason = 'Moving-camera object tracking requires a reconstruction with VGGT-Ω OPT.'
+                    reason = '跟踪移动相机片段中的物体前，需使用 VGGT-Ω OPT 重建。'
             except (OSError, ValueError, TypeError):
-                reason = 'The prepared clip is unavailable.'
+                reason = '已准备的片段不可用。'
         self.track_object_button.setEnabled(not (self.busy or self.contact_saving or reason or self._object_editor))
-        self.track_object_button.setToolTip(reason or 'Track a sphere, rod or box in the reconstructed scene.')
+        self.track_object_button.setToolTip(reason or '在已重建的场景中跟踪球体、杆状物或盒体。')
 
     def open_object_tracking(self):
         try:
@@ -713,16 +715,16 @@ class ObjectWorkspace:
             finally:
                 dialog.deleteLater()
         except (OSError, ValueError, KeyError, RuntimeError) as error:
-            QMessageBox.warning(self, 'Object Tracking', str(error))
+            QMessageBox.warning(self, '物体跟踪', str(error))
 
     def publish_object(self, context, folder, request):
         from .result_artifacts import file_stat
         root = self.object_root()
         if (root != context['root'] or context['media_stamp'] != file_stat(root/'input.mp4')
                 or any(file_stat(Path(path)) != stamp for path, stamp in context['sources'].items())):
-            raise ValueError('The scene changed while the object was tracking.')
+            raise ValueError('物体跟踪期间场景发生了变化。')
         if len(load_track(folder)['valid']) != context['frames']:
-            raise ValueError('Object track frame count does not match the working clip.')
+            raise ValueError('物体轨道的帧数与工作片段不匹配。')
         meta = {key: context[key] for key in ('start', 'fps', 'media_stamp')}
         if 'camera_stamp' in context:
             meta['camera_stamp'] = context['camera_stamp']
@@ -776,7 +778,7 @@ class ObjectWorkspace:
                         self._object_display_tracks[row['id']] = interpolate_object_gaps(track)
                         self._object_rows.append(row)
                 except (OSError, ValueError, KeyError, TypeError) as error:
-                    self.status.setText(f'Cannot load object tracks. {error}')
+                    self.status.setText(f'无法加载物体轨道：{error}')
         self.motion_view.object_workspace = self
         listing = self.people_list
         selected = listing.currentItem()
@@ -798,8 +800,8 @@ class ObjectWorkspace:
                 item.setData(Qt.UserRole, 'object:'+row['id'])
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if row['visible'] else Qt.Unchecked)
-                item.setToolTip('The working clip or camera changed. Track the object again.' if row['_stale'] else
-                                'Object · Right-click for transform, hand contacts, FBX export or deletion.')
+                item.setToolTip('工作片段或相机已更改。请重新跟踪物体。' if row['_stale'] else
+                                '物体 · 右键点击可编辑变换、设置手部接触、导出 FBX 或删除。')
                 listing.addItem(item)
                 if item.data(Qt.UserRole) == active_key:
                     listing.setCurrentItem(item)
@@ -855,7 +857,7 @@ class ObjectWorkspace:
             cached.update(observations=observations, intrinsic=intrinsic, camera=camera,
                           auto=suggest_grips(observations, row['fps'], size))
         except (OSError, ValueError, KeyError, np.linalg.LinAlgError) as error:
-            self.log.append(f'Could not fit {row["name"]} to the hand. {error}')
+            self.log.append(f'无法将 {row["name"]} 贴合到手部：{error}')
         self._rod_contacts[key] = cached
         return cached
 
@@ -906,7 +908,7 @@ class ObjectWorkspace:
             for ident, name in people:
                 picker.addItem(name, ident)
             if not people:
-                picker.addItem('No reconstructed person')
+                picker.addItem('没有已重建的人物')
             picker.blockSignals(blocked)
         blocked = picker.blockSignals(True)
         picker.setCurrentIndex(0 if choice is None else picker.findData(choice))
@@ -987,7 +989,7 @@ class ObjectWorkspace:
                                contact_automatic={**row.get('contact_automatic', {}), person:auto})
         except (OSError, ValueError, KeyError) as error:
             self.update_foot_contacts()
-            self.status.setText(f'Cannot save object contact timing. {error}')
+            self.status.setText(f'无法保存物体接触的时序：{error}')
 
     def select_object_contact_person(self, *_):
         row = self.selected_object()
@@ -1001,7 +1003,7 @@ class ObjectWorkspace:
                 self.change_object(row['id'], rod_contact_person=person)
                 return
             except (OSError, ValueError, KeyError) as error:
-                self.status.setText(f'Cannot save the contact person. {error}')
+                self.status.setText(f'无法保存与物体接触的人物：{error}')
         self.update_foot_contacts()
         self.motion_view.update()
 
@@ -1009,13 +1011,13 @@ class ObjectWorkspace:
         try:
             self.change_object(row['id'], fit_rod_to_hand=enabled)
         except (OSError, ValueError, KeyError) as error:
-            self.status.setText(f'Cannot save the rod hand fit setting. {error}')
+            self.status.setText(f'无法保存杆状物的手部贴合设置：{error}')
 
     def change_object(self, ident, **changes):
         root = self.object_root()
         objects = read_objects(root)
         if not any(row['id'] == ident for row in objects):
-            raise ValueError('The object is no longer in this project.')
+            raise ValueError('此项目中已没有该物体。')
         write_objects(root, [dict(row, **changes) if row['id'] == ident else row for row in objects])
         self.append_object_rows()
 
@@ -1039,20 +1041,20 @@ class ObjectWorkspace:
             return
         menu = QMenu(self)
         if not row['_stale']:
-            menu.addAction('Edit Transform', lambda: self.begin_object_edit(row))
-            menu.addAction('Export Object FBX…', lambda: self.export_object_fbx(key))
-            submenu = menu.addMenu('Contact')
+            menu.addAction('编辑变换', lambda: self.begin_object_edit(row))
+            menu.addAction('导出物体 FBX…', lambda: self.export_object_fbx(key))
+            submenu = menu.addMenu('设置接触')
             people = self.object_people()
             submenu.setEnabled(bool(people))
             for ident, name in people:
                 submenu.addAction(name, lambda checked=False, i=ident: self.edit_object_contact(row, i))
             if row['kind'] == 'Rod':
-                fit = menu.addAction('Fit Rod to Hand')
+                fit = menu.addAction('让杆状物贴合手部')
                 fit.setCheckable(True)
                 fit.setChecked(row.get('fit_rod_to_hand', True))
                 fit.toggled.connect(lambda enabled: self.toggle_rod_hand_fit(row, enabled))
             menu.addSeparator()
-        menu.addAction('Delete Object…', lambda: self.delete_object(row))
+        menu.addAction('删除物体…', lambda: self.delete_object(row))
         try:
             menu.exec(position)
         finally:
@@ -1070,7 +1072,7 @@ class ObjectWorkspace:
         if row is None or row['_stale'] or root is None or self.busy or self.contact_saving:
             return
         default = str(Path.home()/'Documents'/(export_stem(row['name'])+'.fbx'))
-        path, _ = QFileDialog.getSaveFileName(self, 'Export Object FBX', default, 'FBX files (*.fbx)')
+        path, _ = QFileDialog.getSaveFileName(self, '导出物体 FBX', default, 'FBX 文件 (*.fbx)')
         if not path:
             return
         try:
@@ -1078,15 +1080,15 @@ class ObjectWorkspace:
             if target.suffix.lower() != '.fbx':
                 target = target.with_suffix('.fbx')
                 if target.exists() and QMessageBox.question(
-                        self, 'Export Object FBX', 'Replace the existing file?') != QMessageBox.Yes:
+                        self, '导出物体 FBX', '要替换现有文件吗？') != QMessageBox.Yes:
                     return
             stamp = destination_stamp(target)
             if self.object_root() != root or self.busy or self.contact_saving:
-                raise ValueError('The project changed. Select the object and export again.')
+                raise ValueError('项目已更改。请重新选择物体后再导出。')
             self.append_object_rows()
             row = self.object_row(key)
             if row is None or row['_stale']:
-                raise ValueError('The object track changed. Select the object and export again.')
+                raise ValueError('物体轨道已更改。请重新选择物体后再导出。')
             track = self.object_render_track(row, self.object_people())
             request = ROOT/'cache'/'object_exports'/('object-'+uuid4().hex+'.json')
             args = ['--output', str(request)]
@@ -1094,10 +1096,10 @@ class ObjectWorkspace:
             atomic_json(request, dict(target=str(target), target_stamp=stamp,
                                       object=payload(row, track, self.object_alignment())))
         except (OSError, ValueError, KeyError, RuntimeError) as error:
-            message = f'Cannot export object FBX. {error}'
+            message = f'无法导出物体 FBX：{error}'
             self.status.setText(message)
             self.log.append(message)
-            QMessageBox.warning(self, 'Export Object FBX', message)
+            QMessageBox.warning(self, '导出物体 FBX', message)
             return
         self._fbx_export_cleanup = request, [partial(target, request)]
         self._motion_export_targets = [str(target)]
@@ -1108,14 +1110,14 @@ class ObjectWorkspace:
         if root is None or self.busy or self.contact_saving:
             return
         name, ident = row['name'], row['id']
-        answer = QMessageBox.question(self, 'Delete Object', f'Delete {name} and its hand contacts?',
+        answer = QMessageBox.question(self, '删除物体', f'要删除 {name} 及其手部接触记录吗？',
                                       QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if answer != QMessageBox.Yes or self.object_root() != root or self.busy or self.contact_saving:
             return
         try:
             cleanup_warning = remove_track(root, ident)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            self.status.setText(f'Cannot delete {name}. {error}')
+            self.status.setText(f'无法删除 {name}：{error}')
             return
         if self._object_editor is not None and self._object_editor.ident == ident:
             self.end_object_edit(False)
@@ -1138,7 +1140,7 @@ class ObjectWorkspace:
         self._object_key = None
         self.append_object_rows()
         self.update_readiness()
-        self.status.setText(f'{name} deleted.' + (f' {cleanup_warning}' if cleanup_warning else ''))
+        self.status.setText(f'已删除 {name}。' + (f' {cleanup_warning}' if cleanup_warning else ''))
 
     def edit_object_contact(self, row, ident):
         self.stop_playback()
@@ -1173,8 +1175,8 @@ class ObjectWorkspace:
         self.object_edit_controls = QWidget()
         line = QHBoxLayout(self.object_edit_controls)
         line.setContentsMargins(0, 0, 0, 0)
-        for label, callback in (('OK', lambda: self.end_object_edit(True)),
-                                ('Cancel', lambda: self.end_object_edit(False)), ('Reset', self.reset_object_edit)):
+        for label, callback in (('确定', lambda: self.end_object_edit(True)),
+                                ('取消', lambda: self.end_object_edit(False)), ('重置', self.reset_object_edit)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             line.addWidget(button)
@@ -1187,15 +1189,15 @@ class ObjectWorkspace:
         track = self.object_render_track(row, self.object_people())
         frame = frame_at(row, track, self.motion_view.scene_time)
         if frame is None:
-            self.status.setText('Go to a tracked frame before editing the object transform.')
+            self.status.setText('请切换到已跟踪到物体的帧，再编辑物体变换。')
             return
         if self.camera_tools.preview() or self.motion_view.camera_edit is not None:
-            self.status.setText('Return to the 3D view and finish any camera edit first.')
+            self.status.setText('请先完成相机编辑并返回 3D 视图。')
             return
         self._object_editor = ObjectGizmo(self.object_root(), row, track, self.object_alignment())
         self.motion_view.object_edit = self._object_editor
         self.object_edit_controls.show()
-        self.status.setText('Drag arrows to move, rings to rotate, squares to scale, or the center square for uniform scale.')
+        self.status.setText('拖动箭头可移动，拖动圆环可旋转，拖动方块可缩放，拖动中心方块可等比缩放。')
         self.sync_object_readiness()
         self.motion_view.update()
 
@@ -1213,7 +1215,7 @@ class ObjectWorkspace:
         if save:
             try:
                 if edit.root != self.object_root():
-                    raise ValueError('The object project changed.')
+                    raise ValueError('物体所属的项目已更改。')
                 self._object_contact_auto = {key: value for key,value in self._object_contact_auto.items()
                                              if key[:2] != (edit.root, edit.ident)}
                 self.change_object(edit.ident, offset=edit.offset, contact_automatic={})
