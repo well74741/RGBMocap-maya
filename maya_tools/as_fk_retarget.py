@@ -219,8 +219,40 @@ def candidate_for_selection(selection, candidates=None):
     return matches[0]
 
 
+def _arm_segments(positions, names):
+    shoulder, elbow, wrist = (positions[name] for name in names)
+    upper, fore = elbow - shoulder, wrist - elbow
+    if min(upper.length(), fore.length()) < 1e-5:
+        raise ValueError(u'肩肘腕控制器的位置重合，无法校准手臂。')
+    return upper.normal(), fore.normal()
+
+
+def _target_reference_kind(positions, heading, up):
+    """Recognize a neutral, outward A/T stance from FK pivots, not Euler axes."""
+    torso = positions['FKChest_M'] - positions['FKRoot_M']
+    if torso.length() < 1e-5 or torso.normal() * up < 0.85:
+        raise ValueError(u'目标未处于站立中立姿势。请切到角色本身的 FK A-pose 或 T-pose 所在帧。')
+    to_local = heading.inverse()
+    arms, drops = [], []
+    for side, sign in (('_L', 1), ('_R', -1)):
+        upper, fore = _arm_segments(positions, tuple('FK' + name + side for name in ('Shoulder', 'Elbow', 'Wrist')))
+        u, f = upper * to_local, fore * to_local
+        # +X outward on both sides after mirroring for comparison. Reject arms
+        # at the sides, overhead, folded inward, or reaching far forward.
+        u, f = om.MVector(u.x * sign, u.y, u.z), om.MVector(f.x * sign, f.y, f.z)
+        if (u.x < 0.28 or f.x < 0.15 or u.y > 0.38 or f.y > 0.50 or
+                abs(u.z) > 0.45 or abs(f.z) > 0.60 or u * f < 0.65):
+            raise ValueError(u'当前双臂不像中立 A/T-pose。请切到站立参考帧，双臂向两侧展开（A-pose 可自然向下）。')
+        arms.append((u, f))
+        drops.append(math.degrees(math.asin(max(-1.0, min(1.0, -u.y)))))
+    if any(left * right < 0.90 for left, right in zip(*arms)):
+        raise ValueError(u'当前双臂不够对称，不能作为自动校准参考。请选择站立 A-pose 或 T-pose 所在帧。')
+    kind = 'T' if max(abs(value) for value in drops) <= 18.0 else 'A'
+    return kind, tuple(drops)
+
+
 def target_pose(selection):
-    """Capture one selected rig's FK T-pose, without changing any other rig."""
+    """Read a selected rig's current FK A/T reference without posing the rig."""
     candidate = candidate_for_selection(selection)
     ns = candidate['namespace']
     root_path = candidate['root']
@@ -245,13 +277,12 @@ def target_pose(selection):
         nodes['RootX_M'] = root
     pos, axes = _positions_and_axes(nodes, pivot=True)
     up = _up()
-    if not _pose_is_neutral(pos, ('FKShoulder_L', 'FKElbow_L', 'FKWrist_L'),
-                            ('FKShoulder_R', 'FKElbow_R', 'FKWrist_R'), up):
-        raise ValueError(u'目标手臂不是近似 T 姿势。请先把角色摆成站立 T 姿势，再记录。')
+    heading = _heading(pos['FKShoulder_L'], pos['FKShoulder_R'], up)
+    kind, drops = _target_reference_kind(pos, heading, up)
     return dict(nodes=nodes, guid={node: _guid(node) for node in nodes.values()},
-                pos=pos, axes=axes, root=root, switches=switches,
-                heading=_heading(pos['FKShoulder_L'], pos['FKShoulder_R'], up),
+                pos=pos, axes=axes, root=root, switches=switches, heading=heading,
                 label=candidate['label'], key=candidate['key'], rig_root=root_path,
+                pose_kind=kind, arm_drops=drops, calibration_frame=cmds.currentTime(q=True),
                 up=cmds.upAxis(q=True, axis=True))
 
 
@@ -351,6 +382,29 @@ def _root_scale(source, target):
     return dst/src
 
 
+def _arm_reference_axes(source, target, alignment):
+    """Virtually align each target arm segment to the source reference.
+
+    The old raw reference delta kept A-pose arms lowered by the rest angle even
+    when the source lifted them. Swing the captured world axes instead of
+    posing the Maya rig. Carry forearm swing to the wrist, without inferring
+    twist from a single direction or forcing locked controls to move.
+    """
+    axes = dict(target['axes'])
+    if target.get('pose_kind') not in ('A', 'T'):
+        return axes
+    for side, suffix in (('Left', '_L'), ('Right', '_R')):
+        src_names = tuple(side + name for name in ('Arm', 'ForeArm', 'Hand'))
+        dst_names = tuple('FK' + name + suffix for name in ('Shoulder', 'Elbow', 'Wrist'))
+        src_upper, src_fore = _arm_segments(source['pos'], src_names)
+        dst_upper, dst_fore = _arm_segments(target['pos'], dst_names)
+        upper_swing = dst_upper.rotateTo(src_upper * alignment).asMatrix()
+        fore_swing = dst_fore.rotateTo(src_fore * alignment).asMatrix()
+        for name, swing in zip(dst_names, (upper_swing, fore_swing, fore_swing)):
+            axes[name] = axes[name] * swing
+    return axes
+
+
 def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
     """Bake controller channels onto a new, time-bounded Override animLayer."""
     _unchanged(source['guid'])
@@ -366,6 +420,7 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
                for t in cmds.keyframe(plug, q=True, time=(start, end), timeChange=True) or []):
             raise ValueError(u'目标角色在烘焙范围内有 IK 关键帧：' + plug)
     alignment = source['heading'].inverse() * target['heading']
+    reference_axes = _arm_reference_axes(source, target, alignment)
     items = []
     missing = []
     for s, name, _required in CORE:
@@ -376,7 +431,7 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
         attrs = _writable(node, ROT)
         if not attrs:
             raise ValueError(u'旋转通道不可写：' + node)
-        offset = target['axes'][name] * (source['axes'][s] * alignment).inverse()
+        offset = reference_axes[name] * (source['axes'][s] * alignment).inverse()
         items.append((s, node, _dag(node), attrs, offset))
     # Order by rig semantics (spine before arms, proximal before distal).
     # Reject a custom DAG that inverts a mapped dependency instead of silently mis-baking.

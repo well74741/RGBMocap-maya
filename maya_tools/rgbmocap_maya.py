@@ -285,13 +285,20 @@ def show():
         engine()['_unchanged']({row['anchor']: row['uuid']})
         return row
 
+    def profile_description(profile):
+        return u'{0}-pose · 第 {1:g} 帧（上臂下垂：左 {2:.0f}° / 右 {3:.0f}°）'.format(
+            profile['pose_kind'], profile['calibration_frame'], *profile['arm_drops'])
+
     def refresh_target_status(*_args):
         try:
             row = active_target()
             profile = profiles.get(row['key'])
-            if profile:
+            if profile and profile.get('pose_kind'):
                 engine()['_unchanged'](profile['guid'])
-            message = u'目标：' + _text(row['label']) + (u' · 已记录 FK T 姿势' if profile else u' · 尚未记录 FK T 姿势')
+                summary = profile_description(profile)
+            else:
+                summary = u'未校准 · 首次应用时从当前帧识别 A/T'
+            message = u'目标：' + _text(row['label']) + u'\n' + summary
         except Exception as exc:
             message = _text(exc)
         cmds.text(target_status, e=True, label=message)
@@ -395,13 +402,22 @@ def show():
         except Exception as exc:
             output(u'接收失败：' + _text(exc))
 
+    def target_profile(row, recalibrate=False):
+        profile = profiles.get(row['key'])
+        if recalibrate or not profile or not profile.get('pose_kind'):
+            profile = engine()['target_pose']([row['anchor']])
+            profiles[row['key']] = profile
+            refresh_target_status()
+        else:
+            engine()['_unchanged'](profile['guid'])
+        return profile
+
     def record_target(*_args):
         try:
-            row = active_target()
-            profiles[row['key']] = engine()['target_pose']([row['anchor']])
-            refresh_target_status()
+            profile = target_profile(active_target(), recalibrate=True)
+            output(u'已校准：' + profile_description(profile) + u'。未移动角色或写入关键帧。')
         except Exception as exc:
-            output(u'未能记录目标：' + _text(exc))
+            output(u'未能校准目标（已有校准不变）：' + _text(exc))
 
     def trim_at_current(field):
         cmds.floatFieldGrp(field, e=True, value1=cmds.currentTime(q=True))
@@ -427,18 +443,16 @@ def show():
             return
         try:
             row = active_target()
-            profile = profiles.get(row['key'])
-            if profile is None:
-                raise ValueError(u'当前目标尚未校准，请记录这个角色的 FK T 姿势。')
             source = require_source()
+            profile = target_profile(row)
             start = cmds.floatFieldGrp(bake_start, q=True, value1=True)
             root_motion = cmds.checkBox(root_flag, q=True, value=True)
             name = cmds.textFieldGrp(layer_field, q=True, text=True).strip()
             if not re.match(r'^[A-Za-z][A-Za-z0-9_]{0,63}$', name):
                 raise ValueError(u'动画层名称请使用英文字母开头的字母、数字和下划线。')
             first, last = source['frames']
-            message = u'目标：{0}\n源动作：{1:g}–{2:g}\n目标范围：{3:g}–{4:g}\n新层：{5}\n不修改其他角色，不保存场景。'.format(
-                row['label'], first, last, start, start+last-first, name)
+            message = u'目标：{0}\n校准：{1}\n源动作：{2:g}–{3:g}\n目标范围：{4:g}–{5:g}\n新层：{6}\n不修改其他角色，不保存场景。'.format(
+                row['label'], profile_description(profile), first, last, start, start+last-first, name)
             yes, no = u'应用到这个角色', u'取消'
             if cmds.confirmDialog(title=u'RGBMoCap 重定向确认', message=message, button=[yes, no],
                                   defaultButton=no, cancelButton=no, dismissString=no) != yes:
@@ -462,8 +476,9 @@ def show():
     cmds.button(label=u'使用当前选中控制器所属角色', command=use_selection)
     cmds.setParent(column)
     target_status = cmds.text(label=u'尚未选择目标。', align='left')
-    cmds.text(label=u'首次校准：目标四肢与躯干切到 FK 并摆好 T 姿势，只记录当前选中的角色。', align='left')
-    cmds.button(label=u'记录当前目标的 FK T 姿势', command=record_target)
+    cmds.text(label=u'目标保持原有站立 A-pose 或 T-pose，四肢与躯干设为 FK。\n首次应用会自动识别当前帧；也可提前校准，再切回要编辑的帧。',
+              align='left', wordWrap=True)
+    cmds.button(label=u'从当前帧自动校准 A/T-pose', command=record_target)
     cmds.separator(style='in')
     trim_first = cmds.floatFieldGrp(label=u'源动作入点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
     trim_last = cmds.floatFieldGrp(label=u'源动作出点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
