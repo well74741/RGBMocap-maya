@@ -1103,8 +1103,12 @@ class MotionView(ViewportBase):
             self._empty_people_notice=f'{self.actor_name} 已隐藏。请在「跟踪」选项卡中勾选以显示。'
         elif self.joints is None and not (self.character_workspace and self.character_workspace.characters):
             painter.setPen(QColor(theme_color("#bcbcbc")))
-            painter.drawText(self.rect().adjusted(25, 30, -25, -30), Qt.AlignCenter | Qt.TextWordWrap,
-                             '还没有可预览的 3D 动作\n\n请打开已重建的项目，或打开视频、备齐模型后点击「重建 3D 动作」。')
+            if self.height() < ui_px(205) or self.width() < ui_px(400):
+                painter.drawText(self.rect().adjusted(15, ui_px(30), -72, -15), Qt.AlignCenter | Qt.TextWordWrap,
+                                 '还没有 3D 动作\n重建后在此预览')
+            else:
+                painter.drawText(self.rect().adjusted(25, 30, -25, -30), Qt.AlignCenter | Qt.TextWordWrap,
+                                 '还没有可预览的 3D 动作\n\n请打开已重建的项目，或打开视频、备齐模型后点击「重建 3D 动作」。')
         elif self.first_person_hands is not None:
             index=min(self.index,len(self.first_person_hands)-1)
             bone_actors=None
@@ -1227,20 +1231,21 @@ class MotionView(ViewportBase):
             for y,text in ((self.height()-ui_px(84),title),(self.height()-ui_px(65),status)):
                 painter.drawText(15,y,painter.fontMetrics().elidedText(text,Qt.ElideRight,max(0,self.width()-30)))
             painter.restore()
-        painter.save()
-        hint_font = painter.font()
-        hint_font.setPixelSize(ui_px(11))
-        painter.setFont(hint_font)
-        painter.setPen(QColor(theme_color("#999999")))
-        hint = "左键拖动：旋转  |  中键／右键拖动：平移  |  滚轮：缩放  |  双击：适配视野"
-        hint_width = max(0, self.width() - 30)
-        hint = painter.fontMetrics().elidedText(hint, Qt.ElideRight, hint_width)
-        painter.drawText(QRectF(15, self.height() - ui_px(43), hint_width, ui_px(17)), Qt.AlignLeft | Qt.AlignVCenter, hint)
-        painter.restore()
-        painter.setPen(QColor(theme_color("#a8a8a8")))
-        if self.show_grid or self.first_person_hands is None:
-            painter.drawText(QRectF(15, self.height() - ui_px(26), self.width() - 30, ui_px(20)), Qt.AlignRight,
-                             f"网格 Y {self.grid_floor:+.3f} m | 20 m | 0.25 / 1 m | Y 轴向上")
+        if self.height() >= ui_px(205):
+            painter.save()
+            hint_font = painter.font()
+            hint_font.setPixelSize(ui_px(12))
+            painter.setFont(hint_font)
+            painter.setPen(QColor(theme_color('#b3b3b3')))
+            hint = '左键拖动：旋转  |  中键／右键拖动：平移  |  滚轮：缩放  |  双击：适配视野'
+            hint_width = max(0, self.width() - 30)
+            hint = painter.fontMetrics().elidedText(hint, Qt.ElideRight, hint_width)
+            painter.drawText(QRectF(15, self.height() - ui_px(43), hint_width, ui_px(17)), Qt.AlignLeft | Qt.AlignVCenter, hint)
+            painter.restore()
+            painter.setPen(QColor(theme_color('#a8a8a8')))
+            if self.show_grid or self.first_person_hands is None:
+                painter.drawText(QRectF(15, self.height() - ui_px(26), self.width() - 30, ui_px(20)), Qt.AlignRight,
+                                 f'网格 Y {self.grid_floor:+.3f} m | 20 m | 0.25 / 1 m | Y 轴向上')
         # Six clickable axis endpoints, drawn back to front in camera space.
         _, basis = self.camera()
         origin = QPointF(self.width() - 56, 58)

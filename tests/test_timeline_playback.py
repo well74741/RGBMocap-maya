@@ -42,6 +42,31 @@ class TimelinePlaybackTests(unittest.TestCase):
         w.play_clock.nsecsElapsed.return_value = math.ceil(steps * 1e9 / rate)
         w.next_frame()
 
+    def test_clip_fields_display_inclusive_frames_and_clamp_together(self):
+        w = self.window
+        self.assertEqual((w.clip_in_field.value(), w.clip_out_field.value()), (4, 9))
+        w.clip_in_field.setValue(8)
+        self.assertEqual((w.slider.clip_in, w.slider.clip_out), (5, 9))
+        self.assertEqual((w.clip_in_field.value(), w.clip_out_field.value()), (6, 9))
+        w.clip_out_field.setValue(1)
+        self.assertEqual(w.clip_out_field.value(), 9)
+        w.clip_out_field.setValue(13)
+        self.assertEqual((w.slider.clip_in, w.slider.clip_out), (5, 13))
+        w.reset_trim_button.click()
+        self.assertEqual((w.clip_in_field.value(), w.clip_out_field.value()), (1, 30))
+
+    def test_clip_fields_and_open_shortcuts_are_disabled_during_processing(self):
+        w = self.window
+        w.busy = True
+        try:
+            w.update_readiness()
+            self.assertFalse(w.slider.trim_enabled)
+            self.assertTrue(all(not c.isEnabled() for c in (*w.clip_edit_controls, *w.open_shortcuts)))
+            w.set_clip_boundary('in', 5)
+            self.assertEqual((w.slider.clip_in, w.slider.clip_out), (3, 9))
+        finally:
+            w.busy = False
+
     def test_brackets_set_and_reset_individual_trim_edges(self):
         w = self.window
         w.show()

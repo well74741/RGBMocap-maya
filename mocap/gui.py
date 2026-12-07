@@ -82,7 +82,7 @@ class ModelDownloadDialog(QDialog):
         layout = QVBoxLayout(self)
         self.browser = QTextBrowser()
         set_appearance_style(self.browser,
-            'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:6px; }')
+            'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:14px; padding:6px; }')
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
         self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
@@ -196,7 +196,7 @@ class ModelsDialog(QDialog):
         self.task_status.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.task_status.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         set_appearance_style(self.task_status,
-            'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:4px; }')
+            'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:14px; padding:4px; }')
         self.task_status.setPlainText('可下载公开权重，或导入已有的模型文件。')
         layout.addWidget(self.task_status)
         self.task_progress = QProgressBar()
@@ -513,7 +513,7 @@ class ModelsDialog(QDialog):
             self.task_status.setPlainText(message if len(message) <= 4096 else message[:4096] + "\n请打开控制台查看完整消息。")
             set_appearance_style(self.task_status,
                 'QTextBrowser { font-family:"' + QApplication.font().family() +
-                '"; font-size:12px; padding:4px;' +
+                '"; font-size:14px; padding:4px;' +
                 ('color:#ffb45c;' if w.failed else '') + ' }')
             if active:
                 self.task_progress.setRange(w.progress.minimum(), w.progress.maximum())
@@ -777,7 +777,6 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self.reset_footlocks_button.setText('重置接触' if object_contacts else '重置锁定')
         self.reset_footlocks_button.setToolTip('恢复此物体与所选人物的自动手部接触。' if object_contacts else
                                            '恢复此人物的自动接触时机，再点击「应用校正」。')
-        self.reset_trim_button.setEnabled(self.slider.trim_enabled)
         character=self.selected_character()
         self.export_action.setText('导出角色…' if character else '导出…')
         self.export_action.setEnabled(not self.busy and (bool(character.get('takes')) and not character.get('needs_retarget') if character else self.source_export_available()))
@@ -792,7 +791,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             export_tip = '将已保存的第一人称骨架导出为 FBX。'
         self.export_action.setToolTip(tooltip_text(export_tip))
         self.play_button.setEnabled(self.info is not None and self.video_readable)
-        for action in self.open_actions:
+        for action in (*self.open_actions, *self.open_shortcuts):
             action.setEnabled(not self.busy)
         self.save_project_action.setEnabled(not self.busy and not self.contact_saving and self.video_path is not None and self.info is not None)
         self.mesh_button.setEnabled(self.preview_preparation_available())
@@ -814,6 +813,8 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self.sync_prompthmr_controls()
         self.sync_gemx_controls()
         self.sync_first_person_controls()
+        for control in (*self.clip_edit_controls, self.reset_trim_button):
+            control.setEnabled(self.slider.trim_enabled)
         if hasattr(self,'camera_tools'):self.camera_tools.sync()
 
     def sync_correction_floor_preview(self):
@@ -1040,6 +1041,8 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             self.clip_changed(self.slider.clip_in, self.slider.clip_out)
             self.filename.setText(f"{self.video_path.name} · {info['width']}×{info['height']} · {info['fps']:.2f}fps · {info['duration']:.2f} s")
             self.fps_label.setText(f"源视频 {info['fps']:.2f} 帧/秒")
+            if not self.busy:
+                self.status.setText('视频已打开。拖动蓝色片段的首尾手柄，再重建 3D 动作。')
             self.seek(0)
             if self.workspace_root is not None:
                 from .project_workspace import read
@@ -1230,16 +1233,37 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         end = min(self.source_end, self.source_offset + frame_time(self.info, self.slider.clip_out))
         return first, end
 
-    def clip_changed(self, first, end):
-        if hasattr(self, "timer"):
+    def sync_clip_fields(self):
+        # The UI is one-based and displays the last retained frame; clip_out
+        # is exclusive in the processing model. Both displays share one state.
+        maximum = self.slider.maximum() + 1
+        for field, value in ((self.clip_in_field, self.slider.clip_in + 1),
+                             (self.clip_out_field, self.slider.clip_out)):
+            blocked = field.blockSignals(True)
+            try:
+                field.setMaximum(maximum)
+                field.setValue(value)
+            finally:
+                field.blockSignals(blocked)
+
+    def set_clip_boundary(self, edge, index):
+        if self.slider.trim_enabled and self.info is not None:
             self.stop_playback()
+            self.slider.set_trim_edge(edge, index)
+        # Also correct values clamped to the current boundary (no signal).
+        self.sync_clip_fields()
+
+    def clip_changed(self, first, end):
+        if hasattr(self, 'timer'):
+            self.stop_playback()
+        self.sync_clip_fields()
         if self.info:
             start_seconds, end_seconds = self.processing_range()
-            text = f"片段：{first + 1}–{end}  |  {end_seconds-start_seconds:.2f} 秒"
-            self.clip_label.setText(text)
-            self.clip_label.setToolTip(tooltip_text(f"视频范围：{start_seconds:.3f}–{end_seconds:.3f} 秒\n拖动视频轨的边缘来裁剪播放和重建范围。下次重建前，已有动作文件不会改变。"))
+            self.clip_label.setText(f'片段  {first + 1}–{end} 帧  ·  {end_seconds-start_seconds:.2f} 秒')
+            self.clip_label.setToolTip(tooltip_text(f'视频范围：{start_seconds:.3f}–{end_seconds:.3f} 秒\n拖动片段两端的手柄，或输入首尾帧。裁剪用于播放和下次重建；不改写已有动作。'))
         else:
-            self.clip_label.setText("片段：未加载视频")
+            self.clip_label.setText('未加载视频 · 打开视频后拖动片段两端裁剪')
+            self.clip_label.setToolTip('')
 
     def present_frame(self, index):
         # 3D and overlays advance only when the corresponding decoded image is ready.

@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt, QSize, QRect, Signal, QPersistentModelIndex, QEve
 from PySide6.QtGui import QColor, QPixmap, QPainter, QPen
 from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidget,QListWidgetItem,QColorDialog,QComboBox,QFileDialog,QTabWidget,QCheckBox,
-    QStyledItemDelegate,QStyleOptionViewItem,QToolTip,QStyle,QMenu,QInputDialog,QMessageBox,QLayout)
+    QStyledItemDelegate,QStyleOptionViewItem,QToolTip,QStyle,QMenu,QInputDialog,QMessageBox,QLayout,QSizePolicy)
 
 from .people_store import load_people,save_people,root_for,safe_child,DEFAULT_COLOR
 
@@ -117,56 +117,85 @@ class PeopleList(QListWidget):
         return super().viewportEvent(event)
 
 
+class ControlFlow(QLayout):
+    """Wrap toolbar controls without forcing the preview splitters wider."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.items = []
+        self.setContentsMargins(8, 5, 8, 5)
+        self.setSpacing(6)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, index):
+        return self.items[index] if 0 <= index < len(self.items) else None
+
+    def takeAt(self, index):
+        return self.items.pop(index) if 0 <= index < len(self.items) else None
+
+    def expandingDirections(self):
+        return Qt.Horizontal
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self.arrange(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.arrange(rect, True)
+
+    def minimumSize(self):
+        size = QSize(0, 0)
+        for item in self.items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        return size + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def arrange(self, rect, apply):
+        margins = self.contentsMargins()
+        inner = rect.marginsRemoved(margins)
+        x = inner.x()
+        y = inner.y()
+        height = 0
+        for item in self.items:
+            if item.isEmpty():
+                continue
+            size = item.sizeHint()
+            if height and x + size.width() > inner.right() + 1:
+                x = inner.x()
+                y += height + self.spacing()
+                height = 0
+            if apply:
+                item.setGeometry(QRect(x, y, size.width(), size.height()))
+            x += size.width() + self.spacing()
+            height = max(height, size.height())
+        return y + height - rect.y() + margins.bottom()
+
+
 class MovieFooter(QWidget):
     def __init__(self, controls):
         super().__init__()
         self.setObjectName('editorHeader')
-        self.controls = controls
+        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        layout = ControlFlow(self)
         for control in controls:
-            control.setParent(self)
-            control.show()
-        self.groups = []
-        self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(7, 3, 7, 3)
-        # A single-row minimum would keep the splitter from allocating a narrower footer.
-        self.column.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        self.rows = []
-        for _ in controls:
-            row = QHBoxLayout()
-            row.addStretch()
-            self.column.addLayout(row)
-            self.rows.append(row)
-        self.fit()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.fit()
+            layout.addWidget(control)
 
     def fit(self):
-        controls = [control for control in self.controls if not control.isHidden()]
-        widths = [max(control.sizeHint().width(), control.minimumWidth()) for control in controls]
-        margins = self.column.contentsMargins()
-        padding = margins.left() + margins.right()
-        self.setMinimumWidth(max(widths, default=0) + padding)
-        available = self.width() - padding
-        spacing = self.column.spacing()
-        groups = []
-        remaining = 0
-        for control, width in zip(controls, widths):
-            if not groups or width > remaining:
-                groups.append([])
-                remaining = available
-            groups[-1].append(control)
-            remaining -= width + spacing
-        if groups != self.groups:
-            self.groups = groups
-            for row in self.rows:
-                for control in self.controls:
-                    row.removeWidget(control)
-            for row, group in zip(self.rows, groups):
-                for control in group:
-                    row.insertWidget(row.count() - 1, control)
-        self.setFixedHeight(self.column.sizeHint().height())
+        self.layout().invalidate()
+        self.updateGeometry()
 
 
 class PeopleWorkspace:
@@ -289,12 +318,10 @@ class PeopleWorkspace:
         self.motion_view.update()
 
     def build_people_editor(self, video):
-        body = QWidget()
-        layout = QHBoxLayout(body)
-        layout.setContentsMargins(0,0,0,0);layout.setSpacing(2)
         self.people_panel = QFrame()
         self.people_panel.setObjectName('editor')
-        self.people_panel.setMinimumWidth(158);self.people_panel.setMaximumWidth(240)
+        self.people_panel.setMinimumWidth(155)
+        self.people_panel.setMaximumWidth(280)
         tabs_layout = QVBoxLayout(self.people_panel)
         tabs_layout.setContentsMargins(0,0,0,0)
         self.people_tabs = QTabWidget()
@@ -344,11 +371,10 @@ class PeopleWorkspace:
         self.people_note.setObjectName('muted');self.people_note.setWordWrap(True)
         self.people_note.hide()
         column.addWidget(self.people_note)
-        layout.addWidget(self.people_panel)
         movie = QWidget()
         movie_layout = QVBoxLayout(movie)
         movie_layout.setContentsMargins(0,0,0,0);movie_layout.setSpacing(0)
-        video.setMinimumWidth(260)
+        video.setMinimumWidth(180)
         movie_layout.addWidget(video,1)
         self.build_mamma_thumbnails(movie_layout)
         self.find_person_button = QPushButton('查找人物')
@@ -371,11 +397,9 @@ class PeopleWorkspace:
         self.motion_fps.currentIndexChanged.connect(self.change_motion_fps)
         self.rife_interpolation = QCheckBox('RIFE 插帧')
         self.rife_interpolation.setToolTip('离线重建之前，用 RIFE 4.9 将低于 30 fps 的视频插帧至 30 fps。请在模型管理器中下载可选权重。原始视频不受影响。')
-        self.movie_footer = MovieFooter((self.find_person_button, self.track_object_button, self.people_tracker,
-                                         self.motion_fps, self.rife_interpolation))
+        self.movie_footer = MovieFooter((self.find_person_button, self.track_object_button))
         movie_layout.addWidget(self.movie_footer)
-        layout.addWidget(movie,1)
-        return body
+        return self.people_panel, movie
 
     def rife_input_rates(self):
         if self.model_choice.currentData() == 'mamma':

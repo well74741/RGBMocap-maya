@@ -83,9 +83,9 @@ class DefaultSettingsTest(unittest.TestCase):
         window.camera_tools.restore_background({'exmr': True})
         window.restore_track_face(True)
         self.choose(window, window.compute_mode, 'low_memory')
-        menu, = [menu for menu in window.menuBar().findChildren(QMenu) if menu.title() == 'File']
+        menu, = [menu for menu in window.menuBar().findChildren(QMenu) if menu.title() == '文件']
         actions = {action.text(): action for action in menu.actions()}
-        save, reset = 'Save Settings as Default', 'Reset Default Settings'
+        save, reset = '保存为默认设置', '恢复默认设置'
 
         def click_confirmation(title, choice):
             result = []
@@ -121,16 +121,16 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertEqual(window.status.text(), status)
         self.assertEqual({group: len(values) for group, values in preview.items()},
                          {'GVHMR': 3, 'FlowHMR': 8, 'ExMR': 3, 'PromptHMR': 2, 'MAMMA': 1,
-                          'Motion Correction': 5, 'Processing Resources': 1, 'Face Tracking': 1})
-        self.assertEqual(preview['FlowHMR']['Camera / Sampling'], 'Every 5 Frames')
-        self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT'], 'Off')
-        self.assertEqual(preview['MAMMA']['VGGT-Ω OPT'], 'Off')
-        self.assertEqual(preview['ExMR'], {'Camera': 'Moving Camera / SimpleVO', 'Smooth Motion': 'Off',
-                                           'Refine Camera Rotation': 'On'})
-        self.assertEqual(preview['Processing Resources'], {'Resource Mode': 'Low Memory'})
-        self.assertEqual(preview['Face Tracking']['Track Face'], 'On')
+                          '动作校正': 5, '计算资源': 1, '面部跟踪': 1})
+        self.assertEqual(preview['FlowHMR']['相机／采样'], '每 5 帧')
+        self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT 加速'], '关闭')
+        self.assertEqual(preview['MAMMA']['VGGT-Ω OPT 加速'], '关闭')
+        self.assertEqual(preview['ExMR'], {'相机': '移动相机／SimpleVO', '平滑动作': '关闭',
+                                           '细化相机旋转': '开启'})
+        self.assertEqual(preview['计算资源'], {'资源模式': '低内存'})
+        self.assertEqual(preview['面部跟踪']['面部跟踪'], '开启')
         self.assertEqual(preview, click_confirmation(save, QDialogButtonBox.StandardButton.Ok))
-        self.assertEqual(window.status.text(), 'Default settings saved for new videos.')
+        self.assertEqual(window.status.text(), '已保存新视频的默认设置。')
         self.assertEqual(self.read()[DEFAULTS]['flow_options']['camera_interval'], 5)
         self.assertFalse(self.read()[DEFAULTS]['flow_options']['vggt_opt'])
         self.assertFalse(self.read()[DEFAULTS]['mamma_options']['vggt_opt'])
@@ -140,20 +140,19 @@ class DefaultSettingsTest(unittest.TestCase):
         preview = click_confirmation(reset, QDialogButtonBox.StandardButton.Cancel)
         self.assertEqual(self.settings.read_bytes(), before_reset)
         self.assertFalse(window._reset_starting_settings)
-        self.assertEqual(preview['FlowHMR']['Camera / Sampling'], 'Moving / Unknown - Auto')
-        self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT'], 'On')
-        self.assertEqual(preview['MAMMA']['VGGT-Ω OPT'], 'On')
-        self.assertEqual(preview['ExMR'], {'Camera': 'Static Camera', 'Smooth Motion': 'On',
-                                           'Refine Camera Rotation': 'Off'})
-        self.assertEqual(preview['GVHMR'], {'HTD Refine': 'On', 'FootMR': 'On', 'HandFlow': 'On'})
-        self.assertEqual(preview['Processing Resources'], {'Resource Mode': 'Automatic'})
-        self.assertEqual(preview['PromptHMR'], {'Camera': 'Fixed Camera', 'Interaction Prompt': 'On'})
-        self.assertEqual(preview['Motion Correction'], {'Correction Mode': 'Flat Ground', 'Lock Preset': 'Normal',
-                                                         'Foot': 'On', 'Hand': 'Off', 'Body': 'Off'})
-        self.assertEqual(preview['Face Tracking']['Track Face'], 'Off')
+        self.assertEqual(preview['FlowHMR']['相机／采样'], '移动或未知相机（自动）')
+        self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT 加速'], '开启')
+        self.assertEqual(preview['MAMMA']['VGGT-Ω OPT 加速'], '开启')
+        self.assertEqual(preview['ExMR'], {'相机': '固定相机', '平滑动作': '开启', '细化相机旋转': '关闭'})
+        self.assertEqual(preview['GVHMR'], {'HTD 身体细化': '开启', 'FootMR 足部细化': '开启', 'HandFlow 手指动捕': '开启'})
+        self.assertEqual(preview['计算资源'], {'资源模式': '自动'})
+        self.assertEqual(preview['PromptHMR'], {'相机': '固定相机', '互动提示': '开启'})
+        self.assertEqual(preview['动作校正'], {'校正模式': '平地', '锁定强度': '普通',
+                                            '脚': '开启', '手': '关闭', '身体': '关闭'})
+        self.assertEqual(preview['面部跟踪']['面部跟踪'], '关闭')
         self.assertEqual(preview, click_confirmation(reset, QDialogButtonBox.StandardButton.Ok))
         self.assertNotIn(DEFAULTS, self.read())
-        self.assertEqual(window.status.text(), 'Default settings reset for new videos.')
+        self.assertEqual(window.status.text(), '已恢复新视频的默认设置。')
         self.assertTrue(window.track_face.isChecked())
         self.assertEqual(window.compute_mode.currentData(), 'low_memory')
         window.load_video(self.video)

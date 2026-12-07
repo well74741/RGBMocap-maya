@@ -1,8 +1,8 @@
-"""Frame ruler with bounded cached tracks and direct seeking."""
+"""Frame ruler, editable source clip, and bounded cached contact tracks."""
 import math
-from PySide6.QtCore import Qt, QRectF, QPointF, Signal
+from PySide6.QtCore import QEvent, Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QSlider, QSizePolicy, QStyle
+from PySide6.QtWidgets import QSlider, QSizePolicy, QStyle, QToolTip
 from .theme import current_appearance, theme_color, ui_px
 from .footlock_editor import BODY_SUMMARY_LABEL, CONTACT_LABELS, FootLockEditor
 
@@ -33,6 +33,7 @@ class TimelineSlider(FootLockEditor,QSlider):
         self.clip_in, self.clip_out = 0, 1
         self.trim_enabled = True
         self._trim_drag = None
+        self._clip_hover = None
         self.setMouseTracking(True)
         self.rangeChanged.connect(self.frame_all)
         self.rangeChanged.connect(self.reset_trim)
@@ -84,14 +85,53 @@ class TimelineSlider(FootLockEditor,QSlider):
     def clip_edges(self):
         return self.frame_x(self.clip_in), self.frame_x(self.clip_out - 1)
 
-    def _trim_handle(self, event):
-        if not self.trim_enabled or not ui_px(29) <= event.position().y() <= ui_px(52):
+    def _clip_track(self):
+        return QRectF(self.LEFT, self.TRACK_TOP + ui_px(2), max(0, self.width() - self.LEFT - self.RIGHT),
+                      self.TRACK_HEIGHT - ui_px(5))
+
+    def _clip_geometry(self):
+        track = self._clip_track()
+        if track.isEmpty():
+            return QRectF(), {}
+        start, end = self.clip_edges()
+        left, right = max(track.left(), start), min(track.right(), end)
+        body = QRectF(left, track.top(), max(1, right - left), track.height()) if left <= right else QRectF()
+        handles = {}
+        if self.trim_enabled:
+            width = ui_px(13)
+            # Outward tabs keep both grips usable even when their frame edges almost coincide.
+            for name, x, offset in (("in", start, -width), ("out", end, 0)):
+                if track.left() <= x <= track.right():
+                    handles[name] = QRectF(x + offset, track.top(), width, track.height())
+        return body, handles
+
+    def _clip_hit(self, point):
+        if not self.TRACK_TOP <= point.y() < self.TRACK_TOP + self.TRACK_HEIGHT:
             return None
-        x = event.position().x()
-        edges = [(abs(x - edge), name) for edge, name in zip(self.clip_edges(), ("in", "out"))
-                 if self.LEFT - 1 <= edge <= self.width() - self.RIGHT + 1]
-        distance, name = min(edges, default=(float("inf"), None))
-        return name if distance <= ui_px(8) else None
+        body, handles = self._clip_geometry()
+        x = point.x()
+        for edge, rect in handles.items():
+            if rect.left() <= x <= rect.right():
+                return edge
+        # Accept a rounded boundary pixel without stealing it from the other grip.
+        for edge, rect in handles.items():
+            if rect.left() - .5 <= x <= rect.right() + .5:
+                return edge
+        return "body" if body.contains(point) else None
+
+    def _clip_frame_range(self):
+        return f"第 {self.clip_in + 1}–{self.clip_out} 帧"
+
+    def event(self, event):
+        if event.type() == QEvent.ToolTip:
+            hit = self._clip_hit(event.pos())
+            if hit:
+                body, handles = self._clip_geometry()
+                hint = {"in": "拖动调整开始帧", "out": "拖动调整结束帧", "body": "点击预览此帧"}[hit]
+                QToolTip.showText(event.globalPos(), f"{self._clip_frame_range()}\n{hint}", self,
+                                  handles.get(hit, body).toAlignedRect())
+                return True
+        return super().event(event)
 
     def set_trim_edge(self, edge, frame):
         if edge == "in":
@@ -100,8 +140,12 @@ class TimelineSlider(FootLockEditor,QSlider):
             self.set_clip(self.clip_in, max(frame + 1, self.clip_in + self.minimum_clip_frames()))
 
     def _drag_trim(self, event):
-        self.set_trim_edge(self._trim_drag, self._position(event))
-        self.setValue(self.clip_in if self._trim_drag == "in" else self.clip_out - 1)
+        if not self.trim_enabled:
+            return
+        edge, pixel, frame, frames_per_pixel = self._trim_drag
+        # Move relative to the grab point so a wider grip does not jump on press.
+        self.set_trim_edge(edge, round(frame + (event.position().x() - pixel) * frames_per_pixel))
+        self.setValue(self.clip_in if edge == "in" else self.clip_out - 1)
 
     def span(self):
         return self.view_span if self.view_span is not None else max(1, self.maximum() - self.minimum())
@@ -150,23 +194,25 @@ class TimelineSlider(FootLockEditor,QSlider):
             self._pan_origin = (event.position().x(), self.view_start)
             event.accept()
         elif event.button() == Qt.LeftButton:
-            self._trim_drag = self._trim_handle(event)
-            if self._trim_drag:
+            hit = self._clip_hit(pos)
+            on_playhead = self.playhead_rect().contains(pos)
+            if hit in ('in', 'out'):
+                self.setFocus(Qt.MouseFocusReason)
+                frame = self.clip_in if hit == 'in' else self.clip_out - 1
+                self._trim_drag = (hit, pos.x(), frame, self.span() / max(1, self.width() - self.LEFT - self.RIGHT))
                 self.trim_started.emit()
                 self.setCursor(Qt.SizeHorCursor)
-            elif self.playhead_rect().contains(event.position()):
+                self.update()
+            elif on_playhead or self._in_ruler(event):
                 self.setFocus(Qt.MouseFocusReason)
-                self._playhead_drag = (event.position().x(), self.value(),
-                    self.span() / max(1, self.width() - self.LEFT - self.RIGHT))
+                if not on_playhead:
+                    self.setValue(self._position(event))
+                self._playhead_drag = (pos.x(), self.value(), self.span() / max(1, self.width() - self.LEFT - self.RIGHT))
                 self.setSliderDown(True)
                 self.setCursor(Qt.ClosedHandCursor)
-            elif self._in_ruler(event):
+            elif hit == 'body':
                 self.setFocus(Qt.MouseFocusReason)
-                self.setValue(self._position(event))
-                self._playhead_drag = (event.position().x(), self.value(),
-                    self.span() / max(1, self.width() - self.LEFT - self.RIGHT))
-                self.setSliderDown(True)
-                self.setCursor(Qt.ClosedHandCursor)
+                self.setValue(max(self.clip_in, min(self.clip_out - 1, self._position(event))))
             event.accept()
         else:
             super().mousePressEvent(event)
@@ -186,29 +232,51 @@ class TimelineSlider(FootLockEditor,QSlider):
             self._drag_playhead(event)
             event.accept()
         else:
-            foot=self._contact_row(event)
-            if foot is not None and self.contact_edit_enabled and event.position().x()>=self.LEFT:
-                _,mode=self._contact_hit(foot,event)
-                self.setCursor(Qt.SizeHorCursor if mode in ('left','right') else Qt.OpenHandCursor if mode=='move' else Qt.CrossCursor)
-            else:self.setCursor(Qt.OpenHandCursor if self.playhead_rect().contains(event.position())
-                else Qt.PointingHandCursor if self._in_ruler(event)
-                else Qt.SizeHorCursor if self._trim_handle(event) else Qt.ArrowCursor)
+            self._update_hover(event)
             event.accept()
+
+    def _update_hover(self, event):
+        pos = event.position()
+        hit = self._clip_hit(pos)
+        if hit != self._clip_hover:
+            self._clip_hover = hit
+            self.update()
+        foot = self._contact_row(event)
+        if foot is not None and self.contact_edit_enabled and pos.x() >= self.LEFT:
+            _, mode = self._contact_hit(foot, event)
+            cursor = Qt.SizeHorCursor if mode in ('left', 'right') else Qt.OpenHandCursor if mode == 'move' else Qt.CrossCursor
+        elif hit in ('in', 'out'):
+            cursor = Qt.SizeHorCursor
+        elif self.playhead_rect().contains(pos):
+            cursor = Qt.OpenHandCursor
+        elif hit == 'body' or self._in_ruler(event):
+            cursor = Qt.PointingHandCursor
+        else:
+            cursor = Qt.ArrowCursor
+        self.setCursor(cursor)
+
+    def leaveEvent(self, event):
+        if self._clip_hover is not None:
+            self._clip_hover = None
+            self.update()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if self._foot_release(event):return
         if event.button() == Qt.MiddleButton:
             self._pan_origin = None
+            self._update_hover(event)
             event.accept()
         elif event.button() == Qt.LeftButton:
             if self._trim_drag:
                 self._drag_trim(event)
                 self._trim_drag = None
+                self.update()
             elif self._playhead_drag is not None:
                 self._drag_playhead(event)
                 self._playhead_drag = None
                 self.setSliderDown(False)
-            self.setCursor(Qt.ArrowCursor)
+            self._update_hover(event)
             event.accept()
         else:
             super().mouseReleaseEvent(event)
@@ -230,13 +298,59 @@ class TimelineSlider(FootLockEditor,QSlider):
             self.view_span = max(min(12, total), min(total, old_span * math.exp(-event.angleDelta().y() / 120 * .22)))
             self.view_start = anchor - fraction * self.view_span
         self._clamp_view()
+        if self._trim_drag is None and self._playhead_drag is None and self._foot_drag is None:
+            self._update_hover(event)
         self.update()
         event.accept()
 
+    def _paint_clip(self, p):
+        body, handles = self._clip_geometry()
+        p.setPen(QColor(theme_color("#b9d9ff")))
+        p.drawText(QRectF(ui_px(8), self.TRACK_TOP, self.LEFT - ui_px(24), self.TRACK_HEIGHT),
+                   Qt.AlignVCenter, "视频片段")
+        if not body.isEmpty():
+            p.fillRect(body, QColor(theme_color("#2b4a70", "#d4e6fa")))
+            highlighted = self._clip_hover == 'body' or self._trim_drag is not None
+            border = theme_color("#93c5fd", "#245786") if highlighted else theme_color("#6398d8", "#396da7")
+            p.setPen(QColor(border))
+            if body.width() > 1:
+                p.drawRect(body.adjusted(.5, .5, -.5, -.5))
+            else:
+                p.drawLine(body.topLeft(), body.bottomLeft())
+            label = "源片段" if self.video_track_label == "Source clip" else self.video_track_label
+            frame_range = self._clip_frame_range()
+            text_rect = body.adjusted(ui_px(8), 0, -ui_px(8), 0)
+            p.setPen(QColor(theme_color("#edf5ff", "#16375b")))
+            for text in (f"{label}  ·  {frame_range}", frame_range):
+                if p.fontMetrics().horizontalAdvance(text) <= text_rect.width():
+                    p.drawText(text_rect, Qt.AlignVCenter, text)
+                    break
+
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        active = self._trim_drag[0] if self._trim_drag else None
+        for edge, rect in handles.items():
+            if edge == active:
+                fill = theme_color("#a5cfff", "#103c6c")
+            elif active is None and edge == self._clip_hover:
+                fill = theme_color("#79b5fa", "#164b85")
+            else:
+                fill = theme_color("#5a94d6", "#2c66a4")
+            p.setBrush(QColor(fill))
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(rect, ui_px(3), ui_px(3))
+            grip = QPen(QColor(theme_color("#142d4a", "#ffffff")), ui_px(1))
+            grip.setCapStyle(Qt.RoundCap)
+            p.setPen(grip)
+            center = rect.center()
+            for dx in (-ui_px(2), ui_px(2)):
+                p.drawLine(center + QPointF(dx, -ui_px(5)), center + QPointF(dx, ui_px(5)))
+        p.restore()
+
     def paintEvent(self, _):
         key = (current_appearance(), self.size(), self.devicePixelRatioF(), self.minimum(), self.maximum(), self.view_start,
-               self.span(), self.fps, self.has_motion, self.clip_in, self.clip_out,self.contact_revision,self.contact_edit_enabled,self.contact_track_enabled,
-               self.person_color,self.person_name,self.video_track_label,self.contacts_toggle.isChecked(),self.contact_scroll.value(),self.object_contact_bounds,
+               self.span(), self.fps, self.has_motion, self.contact_revision, self.contact_edit_enabled, self.contact_track_enabled,
+               self.person_color, self.person_name, self.contacts_toggle.isChecked(), self.contact_scroll.value(), self.object_contact_bounds,
                (self._foot_drag['foot'],self._foot_drag['index']) if self._foot_drag else None,self._selected_contact)
         if key != self._cache_key:
             ratio = self.devicePixelRatioF()
@@ -251,16 +365,11 @@ class TimelineSlider(FootLockEditor,QSlider):
             step = next((v * power for v in (1, 2, 5, 10) if v * power >= target), power * 10)
             first = math.ceil((self.view_start + 1) / step) * step - 1
             row_height = self.TRACK_HEIGHT
-            rows = ((0, "视频", "#6289ad"), (1, "动作", (self.person_color or "#6aa186") if self.has_motion else "#303030"))
-            # Rows keep an editor-like height; extra panel space is available
-            # below them for future channels rather than stretching controls.
-            for row, label, color in rows:
-                y = self.TRACK_TOP + row * row_height
-                tint = QColor(color)
-                tint.setAlpha(80)
-                left, right = self.clip_edges() if row == 0 else (self.LEFT, self.width() - self.RIGHT)
-                left, right = max(self.LEFT, left), min(self.width() - self.RIGHT, right)
-                p.fillRect(QRectF(left, y + 2, max(0, right - left), row_height - 5), tint)
+            p.fillRect(0, self.TRACK_TOP, self.width(), row_height, QColor(theme_color("#202b3a", "#e9eff7")))
+            motion_y = self.TRACK_TOP + row_height
+            tint = QColor(self.person_color or "#6aa186") if self.has_motion else QColor(theme_color("#303030"))
+            tint.setAlpha(80)
+            p.fillRect(QRectF(self.LEFT, motion_y + 2, max(0, self.width() - self.LEFT - self.RIGHT), row_height - 5), tint)
             self.paint_contact_tracks(p)
             # Draw the time grid above the translucent tracks. The visible tick
             # count remains bounded by viewport width, independent of duration.
@@ -278,35 +387,23 @@ class TimelineSlider(FootLockEditor,QSlider):
                 p.drawLine(QPointF(x, self.RULER_HEIGHT),QPointF(x,self.height()))
             p.restore()
             p.setPen(QColor(theme_color("#999999")))
-            p.drawText(ui_px(9), ui_px(17), "帧")
+            p.drawText(QRectF(ui_px(8), 0, ui_px(40), self.RULER_HEIGHT), Qt.AlignVCenter, "帧")
+            p.setPen(QColor(theme_color("#b3b3b3")))
             for frame in range(first,math.ceil(self.view_start+self.span())+1,step):
                 x = self.frame_x(frame)
-                p.setPen(QColor(theme_color("#b3b3b3")))
-                p.drawText(QRectF(x-ui_px(35), ui_px(2), ui_px(70), ui_px(20)),Qt.AlignCenter,str(frame+1))
-            for row,label,color in rows:
-                y = self.TRACK_TOP + row * row_height
-                p.setPen(QColor(theme_color("#aaaaaa")))
-                p.drawText(QRectF(ui_px(8), y, ui_px(53), row_height), Qt.AlignVCenter, label)
-                p.setPen(QColor(theme_color("#b1b9c1" if row == 0 else "#aebeb4")))
-                if row == 0:
-                    text = "源片段" if self.video_track_label == "Source clip" else self.video_track_label
-                else:
-                    text = (self.person_name or "身体动画") if self.has_motion else "没有动作数据"
-                left, right = self.clip_edges() if row == 0 else (self.LEFT, self.width() - self.RIGHT)
-                left, right = max(self.LEFT, left), min(self.width() - self.RIGHT, right)
-                p.drawText(QRectF(left + 12, y, max(0, right - left - 24), row_height), Qt.AlignVCenter, text)
-            # Edge grips belong to the video clip, never to the playhead/ruler.
-            p.setPen(QPen(QColor(theme_color("#a6bed5")), 1))
-            left, right = self.clip_edges()
-            for edge, direction in ((left, 1), (right, -1)):
-                if self.LEFT <= edge <= self.width() - self.RIGHT:
-                    p.fillRect(QRectF(edge if direction == 1 else edge - ui_px(6), ui_px(30), ui_px(6), ui_px(21)), QColor(139,177,211,150))
-                    p.drawLine(QPointF(edge, ui_px(30)), QPointF(edge, ui_px(51)))
+                p.drawText(QRectF(x-ui_px(35), 0, ui_px(70), self.RULER_HEIGHT), Qt.AlignCenter, str(frame+1))
+            p.setPen(QColor(theme_color("#aaaaaa")))
+            p.drawText(QRectF(ui_px(8), motion_y, self.LEFT - ui_px(12), row_height), Qt.AlignVCenter, "动作")
+            p.setPen(QColor(theme_color("#aebeb4")))
+            text = (self.person_name or "身体动画") if self.has_motion else "没有动作数据"
+            p.drawText(QRectF(self.LEFT + ui_px(12), motion_y,
+                              max(0, self.width() - self.LEFT - self.RIGHT - ui_px(24)), row_height), Qt.AlignVCenter, text)
             p.end()
             self._cache, self._cache_key = cache, key
         p = QPainter(self)
         p.setFont(self.font())
         p.drawPixmap(0, 0, self._cache)
+        self._paint_clip(p)
         self.paint_contact_selection(p)
         x = self.frame_x(self.value())
         p.setPen(QPen(QColor(theme_color("#74a6e0")), 1.4))
