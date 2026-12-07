@@ -1,0 +1,418 @@
+# -*- coding: utf-8 -*-
+"""RGBMoCap/SOMA -> AdvancedSkeleton FK utilities, for Maya Python 2.7+."""
+from __future__ import division
+
+import math
+import os
+
+from maya import cmds
+from maya.api import OpenMaya as om
+
+ROT = ('rotateX', 'rotateY', 'rotateZ')
+POS = ('translateX', 'translateY', 'translateZ')
+CORE = [('Hips', 'FKRoot_M', True), ('Spine1', 'FKSpine1_M', False),
+        ('Spine2', 'FKSpine2_M', False), ('Chest', 'FKChest_M', True),
+        ('Neck2', 'FKNeck_M', False), ('Head', 'FKHead_M', True)]
+for _side, _suffix in (('Left', '_L'), ('Right', '_R')):
+    for _src, _dst, _required in [('Shoulder', 'Scapula', False), ('Arm', 'Shoulder', True),
+                                  ('ForeArm', 'Elbow', True), ('Hand', 'Wrist', True),
+                                  ('Leg', 'Hip', True), ('Shin', 'Knee', True),
+                                  ('Foot', 'Ankle', True), ('ToeBase', 'Toes', False)]:
+        CORE.append((_side + _src, 'FK' + _dst + _suffix, _required))
+SWITCHES = ['FKIK%s_%s' % (limb, side) for limb in ('Arm', 'Leg') for side in 'LR'] + ['FKIKSpine_M']
+
+
+def _leaf(node):
+    return node.rsplit('|', 1)[-1].lstrip(':')
+
+
+def _by_leaf(nodes, namespace=None):
+    result = {}
+    for node in nodes:
+        ns, _, leaf = _leaf(node).rpartition(':')
+        if namespace is None or ns == namespace:
+            result.setdefault(leaf, []).append(node)
+    return result
+
+
+def _one(index, name, required=True):
+    found = index.get(name, [])
+    if len(found) > 1 or (required and not found):
+        raise ValueError(u'找不到唯一的节点：' + name)
+    return found[0] if found else None
+
+
+def _dag(node):
+    sel = om.MSelectionList()
+    sel.add(node)
+    return sel.getDagPath(0)
+
+
+def _axes(matrix):
+    # Keep reflection (mirrored FK offsets) instead of forcing a quaternion.
+    rows = [om.MVector(*(matrix[i * 4 + j] for j in range(3))) for i in range(3)]
+    if min(row.length() for row in rows) < 1e-8:
+        raise ValueError(u'遇到零缩放，不能重定向。')
+    rows = [row.normal() for row in rows]
+    if max(abs(rows[i] * rows[j]) for i, j in ((0, 1), (0, 2), (1, 2))) > 0.002:
+        raise ValueError(u'遇到剪切或非均匀缩放造成的斜轴，不能安全重定向。')
+    return _matrix(rows)
+
+
+def _matrix(rows):
+    return om.MMatrix([v for row in rows for v in (row.x, row.y, row.z, 0.0)] + [0, 0, 0, 1])
+
+
+def _position(dag):
+    matrix = dag.inclusiveMatrix()
+    return om.MVector(matrix[12], matrix[13], matrix[14])
+
+
+def _pivot(dag):
+    return om.MVector(om.MFnTransform(dag).rotatePivot(om.MSpace.kWorld))
+
+
+def _up():
+    return om.MVector(0, 1, 0) if cmds.upAxis(q=True, axis=True) == 'y' else om.MVector(0, 0, 1)
+
+
+def _heading(left, right, up):
+    side = left - right
+    side -= up * (side * up)
+    if side.length() < 1e-5:
+        raise ValueError(u'无法根据左右肩确定角色朝向。')
+    side = side.normal()
+    return _matrix((side, up, (side ^ up).normal()))
+
+
+def _guid(node):
+    return (cmds.ls(node, uuid=True) or [None])[0]
+
+
+def _unchanged(identities):
+    if not all(cmds.objExists(node) and _guid(node) == uid for node, uid in identities.items()):
+        raise ValueError(u'场景节点已改变。请重新导入源动作或记录目标中立姿势。')
+
+
+def _positions_and_axes(nodes, pivot=False):
+    dags = {name: _dag(node) for name, node in nodes.items()}
+    return ({name: (_pivot(dag) if pivot else _position(dag)) for name, dag in dags.items()},
+            {name: _axes(dag.inclusiveMatrix()) for name, dag in dags.items()})
+
+
+def _pose_is_neutral(pos, left, right, up):
+    for arm, fore, hand in (left, right):
+        upper, lower = pos[fore] - pos[arm], pos[hand] - pos[fore]
+        if (min(upper.length(), lower.length()) < 1e-5 or
+                abs(upper.normal() * up) > 0.38 or upper.normal() * lower.normal() < 0.82):
+            return False
+    return True
+
+
+def source_pose(report, import_fbx):
+    """Read matching source/rest FBX, remove only the temporary neutral copy."""
+    path = os.path.splitext(report['path'])[0] + '.rest.fbx'
+    if not os.path.isfile(path):
+        raise ValueError(u'这份 FBX 没有配套的 .rest.fbx。请用新版面板重新转换原始 SOMA BVH。')
+    if not report['frame_range'] or report['frame_range'][0] >= report['frame_range'][1]:
+        raise ValueError(u'源 FBX 没有可重定向的动作帧。')
+    index = _by_leaf(report['joints'])
+    source = {name: _one(index, name, required) for name, _, required in CORE}
+    source = {name: node for name, node in source.items() if node}
+    if len(report['joint_roots']) != 1:
+        raise ValueError(u'请使用单一 SOMA 骨架。')
+    neutral = import_fbx(path, namespace_prefix='kimodoNeutralTmp', include_animation=False)
+    try:
+        rest_idx = _by_leaf(neutral['joints'])
+        rest = {name: _one(rest_idx, name) for name in source}
+        if set(rest_idx) != set(index):
+            raise ValueError(u'源动作和中立姿势的骨骼列表不匹配。')
+        pos, axes = _positions_and_axes(rest)
+    finally:
+        cmds.namespace(removeNamespace=':' + neutral['namespace'], deleteNamespaceContent=True)
+    up = _up()
+    arms = [('LeftArm', 'LeftForeArm', 'LeftHand'), ('RightArm', 'RightForeArm', 'RightHand')]
+    if not _pose_is_neutral(pos, arms[0], arms[1], up):
+        raise ValueError(u'源动作的中立姿势不是近似 T 姿势。请从 Kimodo 勾选 Standard T-pose 重新下载 BVH。')
+    return dict(nodes=source, guid={node: _guid(node) for node in source.values()},
+                pos=pos, axes=axes, heading=_heading(pos['LeftArm'], pos['RightArm'], up),
+                frames=report['frame_range'], fps=report['scene_fps'], up=cmds.upAxis(q=True, axis=True))
+
+
+def rgbmocap_source_pose(report):
+    """Capture the explicitly prepended T-pose of a Generic RGBMoCap source FBX."""
+    if len(report['joint_roots']) != 1 or not report['frame_range']:
+        raise ValueError(u'请选择单人 RGBMoCap 源骨架 FBX，并包含动画。')
+    names = {'Spine1': 'Spine', 'Spine2': 'Spine1', 'Chest': 'Spine2', 'Neck2': 'Neck',
+             'LeftLeg': 'LeftUpLeg', 'RightLeg': 'RightUpLeg',
+             'LeftShin': 'LeftLeg', 'RightShin': 'RightLeg'}
+    index = _by_leaf(report['joints'])
+    if 'LeftUpLeg' not in index or 'RightUpLeg' not in index:
+        raise ValueError(u'这不是 RGBMoCap 的通用 SMPL 身体骨架，请不要选 UE、GEM-X 或 Kimodo 导出。')
+    source = {name: _one(index, names.get(name, name), required) for name, _, required in CORE}
+    source = {name: node for name, node in source.items() if node}
+    if source['Hips'] != report['joint_roots'][0]:
+        raise ValueError(u'源骨架需要以 Hips 为根。')
+    first, last = report['frame_range']
+    times = sorted(set(cmds.keyframe(source['Hips'], q=True, attribute=ROT, timeChange=True) or []))
+    if len(times) < 2 or abs(times[0] - first) > 1e-4 or times[1] - first <= 1e-4:
+        raise ValueError(u'无法识别参考帧与动作的分界。请导出通用 FBX，并开启「在动作前添加 T 姿势」。')
+    old_time = cmds.currentTime(q=True)
+    try:
+        cmds.currentTime(first, edit=True)
+        pos, axes = _positions_and_axes(source)
+    finally:
+        cmds.currentTime(old_time, edit=True)
+    up = _up()
+    arms = [('LeftArm', 'LeftForeArm', 'LeftHand'), ('RightArm', 'RightForeArm', 'RightHand')]
+    if not _pose_is_neutral(pos, arms[0], arms[1], up):
+        raise ValueError(u'源 FBX 首帧不是近似 T 姿势。请重新导出并开启「在动作前添加 T 姿势」。')
+    return dict(nodes=source, guid={node: _guid(node) for node in source.values()}, pos=pos, axes=axes,
+                heading=_heading(pos['LeftArm'], pos['RightArm'], up), frames=(times[1], last),
+                fps=report['scene_fps'], up=report['scene_up'], reference_frame=first)
+
+
+def target_pose(selection):
+    """Capture the selected character's current FK T-pose, without posing it."""
+    if len(selection) != 1 or cmds.nodeType(selection[0]) != 'transform':
+        raise ValueError(u'请在视口中只选择目标角色的一个控制器。')
+    ns = _leaf(selection[0]).rpartition(':')[0]
+    idx = _by_leaf(cmds.ls(type='transform', long=True) or [], ns)
+    nodes = {name: _one(idx, name, required) for _, name, required in CORE}
+    nodes = {name: node for name, node in nodes.items() if node}
+    picked = selection[0]
+    picked_name = _leaf(picked).rpartition(':')[2]
+    if (picked not in nodes.values() and picked_name not in ('RootX_M', 'Main', 'world_ctrl') and
+            not cmds.listRelatives(picked, shapes=True, type='nurbsCurve')):
+        raise ValueError(u'选中的节点不像角色控制器。请选 Main 或一个 FK 控制器。')
+    switches = []
+    for name in SWITCHES:
+        node = _one(idx, name, False)
+        if node and cmds.objExists(node + '.FKIKBlend'):
+            switches.append(node + '.FKIKBlend')
+    _check_fk(switches)
+    root = _one(idx, 'RootX_M', False)
+    if root:
+        nodes['RootX_M'] = root
+    pos, axes = _positions_and_axes(nodes, pivot=True)
+    up = _up()
+    if not _pose_is_neutral(pos, ('FKShoulder_L', 'FKElbow_L', 'FKWrist_L'),
+                            ('FKShoulder_R', 'FKElbow_R', 'FKWrist_R'), up):
+        raise ValueError(u'目标手臂不是近似 T 姿势。请先把角色摆成站立 T 姿势，再记录。')
+    return dict(nodes=nodes, guid={node: _guid(node) for node in nodes.values()},
+                pos=pos, axes=axes, root=root, switches=switches,
+                heading=_heading(pos['FKShoulder_L'], pos['FKShoulder_R'], up),
+                label=ns or u'无命名空间', up=cmds.upAxis(q=True, axis=True))
+
+
+def _check_fk(plugs, t=None):
+    for plug in plugs:
+        if not cmds.objExists(plug):
+            raise ValueError(u'找不到已记录的 FK/IK 开关：' + plug)
+        v = cmds.getAttr(plug, time=t) if t is not None else cmds.getAttr(plug)
+        if abs(v) > 1e-3:
+            raise ValueError(u'请确认目标角色烘焙区间始终是 FK（FKIKBlend = 0）：' + plug +
+                             (u'，帧 {0:g}'.format(t) if t is not None else u''))
+
+
+def _incoming_animation_only(plug):
+    for node in cmds.listConnections(plug, s=True, d=False, skipConversionNodes=True) or []:
+        kind = cmds.nodeType(node)
+        if not kind.startswith(('animCurveT', 'animBlendNode')):
+            return False
+    return True
+
+
+def _writable(node, attrs):
+    return [attr for attr in attrs if cmds.getAttr(node + '.' + attr, keyable=True)
+            and not cmds.getAttr(node + '.' + attr, lock=True)
+            and _incoming_animation_only(node + '.' + attr)]
+
+
+def _parent(dag, node):
+    parent = dag.exclusiveMatrix()
+    opm = node + '.offsetParentMatrix'
+    if cmds.objExists(opm):
+        values = cmds.getAttr(opm)
+        if len(values) == 1:
+            values = values[0]
+        parent = om.MMatrix(values) * parent
+    return parent
+
+
+def _near(e, prev):
+    def fix(candidate):
+        vals = [x + 2 * math.pi * round((y - x) / (2 * math.pi)) for x, y in zip(candidate, prev)]
+        return sum((x-y)**2 for x,y in zip(vals, prev)), vals
+    return min(fix(e), fix(e.alternateSolution()))[1]
+
+
+def _vals(node, dag, desired, prev):
+    scale = cmds.getAttr(node + '.scale')[0]
+    signs = [1 if s >= 0 else -1 for s in scale]
+    refl = _matrix([om.MVector(signs[0], 0, 0), om.MVector(0, signs[1], 0), om.MVector(0, 0, signs[2])])
+    rotation = refl * desired * _axes(_parent(dag, node)).inverse()
+    if rotation.det3x3() < 0:
+        raise ValueError(u'控制器的镜像或父级缩放与记录时不一致：' + node)
+    axis = om.MFnTransform(dag).rotateOrientation(om.MSpace.kTransform).asMatrix()
+    e = om.MTransformationMatrix(axis.inverse() * rotation).rotation()
+    e.reorderIt(cmds.getAttr(node + '.rotateOrder'))
+    return _near(e, prev)
+
+
+def _span(source, start):
+    first, last = source['frames']
+    fps = 1.0 / om.MTime(1.0, om.MTime.uiUnit()).asUnits(om.MTime.kSeconds)
+    if abs(fps - source['fps']) > 1e-6 or source['up'] != cmds.upAxis(q=True, axis=True):
+        raise ValueError(u'场景帧率或向上轴已变化。请重新导入源动作。')
+    if math.isnan(start) or math.isinf(start):
+        raise ValueError(u'无效的起始帧。')
+    duration = last - first
+    count = int(math.ceil(duration - 1e-5))
+    if count > 3600:
+        raise ValueError(u'第一版最多烘焙 3601 帧，先裁短源动作。')
+    offsets = [float(i) for i in range(count)] + [duration]
+    return [(first + offset, start + offset) for offset in offsets]
+
+
+def _root_scale(source, target):
+    def length(pos, names):
+        a, b, c = [pos[name] for name in names]
+        return (b-a).length() + (c-b).length()
+    src = sum(length(source['pos'], tuple(side+n for n in ('Leg','Shin','Foot'))) for side in ('Left','Right'))
+    dst = sum(length(target['pos'], tuple(n+side for n in ('FKHip','FKKnee','FKAnkle'))) for side in ('_L','_R'))
+    if min(src, dst) < 1e-5:
+        raise ValueError(u'腿长异常，无法计算根位移比例。')
+    return dst/src
+
+
+def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
+    """Bake controller channels onto a new, time-bounded Override animLayer."""
+    _unchanged(source['guid'])
+    _unchanged(target['guid'])
+    if source['up'] != target['up'] or not cmds.undoInfo(q=True, state=True):
+        raise ValueError(u'请保持场景向上轴不变，并启用 Maya 撤销后再烘焙。')
+    samples = _span(source, start)
+    end = samples[-1][1]
+    for _, t in samples:
+        _check_fk(target['switches'], t)
+    for plug in target['switches']:
+        if any(abs(cmds.getAttr(plug, time=t)) > 1e-3
+               for t in cmds.keyframe(plug, q=True, time=(start, end), timeChange=True) or []):
+            raise ValueError(u'目标角色在烘焙范围内有 IK 关键帧：' + plug)
+    alignment = source['heading'].inverse() * target['heading']
+    items = []
+    missing = []
+    for s, name, _required in CORE:
+        node = target['nodes'].get(name)
+        if not node or s not in source['nodes']:
+            missing.append(name)
+            continue
+        attrs = _writable(node, ROT)
+        if not attrs:
+            raise ValueError(u'旋转通道不可写：' + node)
+        offset = target['axes'][name] * (source['axes'][s] * alignment).inverse()
+        items.append((s, node, _dag(node), attrs, offset))
+    # Order by rig semantics (spine before arms, proximal before distal).
+    # Reject a custom DAG that inverts a mapped dependency instead of silently mis-baking.
+    for i, (_s, node, _d, _a, _o) in enumerate(items):
+        if any(node.startswith(later[1] + '|') for later in items[i+1:]):
+            raise ValueError(u'目标控制器层级与标准 FK 链不一致：' + node)
+    root = target['root'] if root_motion else None
+    if root_motion and (not root or _writable(root, POS) != list(POS)):
+        raise ValueError(u'找不到可写的 RootX_M 位移。可取消「转移根位移」后仅烘焙旋转。')
+    scale = _root_scale(source, target) if root else None
+    root_dag = _dag(root) if root else None
+    source_dags = {s: _dag(source['nodes'][s]) for s, _, _, _, _ in items}
+    pelvis = source_dags['Hips']
+    old_time = cmds.currentTime(q=True)
+    auto = cmds.autoKeyframe(q=True, state=True)
+    angle_degrees = cmds.currentUnit(q=True, angle=True) in ('deg', 'degree')
+    to_angle = math.degrees if angle_degrees else float
+    from_angle = math.radians if angle_degrees else float
+    layer = None
+    eval_mode = (cmds.evaluationManager(q=True, mode=True) or ['off'])[0]
+    current_layers = cmds.ls(type='animLayer') or []
+    layer_prefs = {l: (cmds.animLayer(l, q=True, selected=True), cmds.animLayer(l, q=True, preferred=True))
+                   for l in current_layers}
+    partial = [node for _, node, _, attrs, _ in items if len(attrs) != 3]
+    cmds.undoInfo(openChunk=True, chunkName=layer_name + '_bake')
+    try:
+        cmds.autoKeyframe(state=False)
+        # Re-evaluate edited keys synchronously, including constrained FK parents.
+        if eval_mode != 'off':
+            cmds.evaluationManager(mode='off')
+        # Sample all source transforms before creating target curves.
+        poses = []
+        for s, _ in samples:
+            cmds.currentTime(s, edit=True)
+            poses.append(({k: _axes(d.inclusiveMatrix()) for k,d in source_dags.items()}, _position(pelvis)))
+        src_first = poses[0][1]
+        cmds.currentTime(start, edit=True)
+        dst_first = _position(root_dag) if root else None
+        prev = {node: [from_angle(v) for v in cmds.getAttr(node + '.rotate')[0]] for _,node,_,_,_ in items}
+        layer = cmds.animLayer(layer_name, override=True, passthrough=True)
+        for _, node, _, attrs, _ in items:
+            for attr in attrs:
+                cmds.animLayer(layer, edit=True, attribute=node + '.' + attr)
+        if root:
+            for attr in POS:
+                cmds.animLayer(layer, edit=True, attribute=root + '.' + attr)
+        for t, weight in ((start - 0.001, 0), (start, 1), (end, 1), (end + 0.001, 0)):
+            cmds.setKeyframe(layer, attribute='weight', time=t, value=weight, outTangentType='step')
+        for (_, t), (angles, hips) in zip(samples, poses):
+            cmds.currentTime(t, edit=True)
+            if root:
+                req = dst_first + ((hips - src_first) * alignment) * scale
+                diff = (req - _position(root_dag)) * _parent(root_dag, root).inverse()
+                pos = cmds.getAttr(root + '.translate')[0]
+                for attr, value, delta in zip(POS, pos, diff):
+                    _key(layer, root, attr, t, value + om.MDistance.internalToUI(delta))
+                cmds.dgdirty(root)
+                residual = (_position(root_dag) - req).length()
+                if residual > 0.05:
+                    raise RuntimeError(u'RootX_M 在第 {0:g} 帧的位移误差为 {1:.3g} cm；请检查动画层或自定义空间开关。'.format(t, residual))
+            for s, node, dag, attrs, offset in items:
+                desired = offset * angles[s] * alignment
+                values = _vals(node, dag, desired, prev[node])
+                for attr, value in zip(ROT, values):
+                    if attr in attrs:
+                        _key(layer, node, attr, t, to_angle(value))
+                cmds.dgdirty(node)
+                prev[node] = [from_angle(v) for v in cmds.getAttr(node + '.rotate')[0]]
+                if len(attrs) == 3 and not _axes(dag.inclusiveMatrix()).isEquivalent(desired, 0.006):
+                    raise RuntimeError(u'写入后控制器姿势与预期不符：{0}，帧 {1:g}'.format(node, t))
+        result = dict(layer=layer, controls=len(items), start=start, end=end, partial=partial,
+                      missing=missing, root_scale=scale, target=target['label'])
+    except Exception:
+        cmds.currentTime(old_time, edit=True)
+        cmds.autoKeyframe(state=auto)
+        if eval_mode != 'off':
+            cmds.evaluationManager(mode=eval_mode)
+        cmds.undoInfo(closeChunk=True)
+        if layer:
+            cmds.undo()
+        raise
+    else:
+        try:
+            cmds.currentTime(old_time, edit=True)
+            cmds.autoKeyframe(state=auto)
+            if eval_mode != 'off':
+                cmds.evaluationManager(mode=eval_mode)
+            cmds.animLayer(layer, e=True, selected=False, preferred=False)
+            for l, (selected, preferred) in layer_prefs.items():
+                cmds.animLayer(l, e=True, selected=selected, preferred=preferred)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        return result
+
+
+def _key(layer, node, attr, t, value):
+    count = cmds.setKeyframe(node, attribute=attr, time=t, value=value, animLayer=layer,
+                             noResolve=True, inTangentType='linear', outTangentType='linear')
+    plug = node + '.' + attr
+    curve = cmds.animLayer(layer, query=True, findCurveForPlug=plug) if count else None
+    if not curve:
+        raise RuntimeError(u'无法在新动画层写入：' + plug)
+    # Maya 2020 setKeyframe(value=...) leaves the current evaluated value stale.
+    cmds.dgdirty(curve)
