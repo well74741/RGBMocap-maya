@@ -4,6 +4,7 @@ from __future__ import division
 
 import math
 import os
+from uuid import uuid4
 
 from maya import cmds
 from maya.api import OpenMaya as om
@@ -20,6 +21,17 @@ for _side, _suffix in (('Left', '_L'), ('Right', '_R')):
                                   ('Foot', 'Ankle', True), ('ToeBase', 'Toes', False)]:
         CORE.append((_side + _src, 'FK' + _dst + _suffix, _required))
 SWITCHES = ['FKIK%s_%s' % (limb, side) for limb in ('Arm', 'Leg') for side in 'LR'] + ['FKIKSpine_M']
+_HELPERS = {}
+
+
+def _helper(name):
+    if name not in _HELPERS:
+        path = os.path.join(os.path.dirname(__file__), name + '.py')
+        env = {'__file__': path, '__name__': name}
+        with open(path, 'rb') as stream:
+            eval(compile(stream.read(), path, 'exec'), env)
+        _HELPERS[name] = env
+    return _HELPERS[name]
 
 
 def _leaf(node):
@@ -251,8 +263,10 @@ def _target_reference_kind(positions, heading, up):
     return kind, tuple(drops)
 
 
-def target_pose(selection):
-    """Read a selected rig's current FK A/T reference without posing the rig."""
+def target_pose(selection, reference='current'):
+    """Read the FK controls as a neutral reference, irrespective of limb IK state."""
+    if reference not in ('current', 'zero'):
+        raise ValueError(u'未知的目标校准来源。')
     candidate = candidate_for_selection(selection)
     ns = candidate['namespace']
     root_path = candidate['root']
@@ -266,34 +280,84 @@ def target_pose(selection):
     if (picked not in nodes.values() and picked_name not in ('RootX_M', 'Main', 'world_ctrl') and
             not cmds.listRelatives(picked, shapes=True, type='nurbsCurve')):
         raise ValueError(u'选中的节点不像角色控制器。请选 Main 或一个 FK 控制器。')
-    switches = []
+    modes = {}
     for name in SWITCHES:
         node = _one(idx, name, False)
         if node and cmds.objExists(node + '.FKIKBlend'):
-            switches.append(node + '.FKIKBlend')
-    _check_fk(switches)
+            modes[name[4:]] = node + '.FKIKBlend'
+    joints = [node for node in (cmds.ls(type='joint', long=True) or []) if node.startswith(root_path + '|')]
+    jindex = _by_leaf(joints, ns)
+    handles = [node for node in (cmds.ls(type='ikHandle', long=True) or []) if node.startswith(root_path + '|')]
+    hindex = _by_leaf(handles, ns)
+    ik = {}
+    for side, suffix in (('Left', '_L'), ('Right', '_R')):
+        for limb, stems, src_stems in (('Leg', ('Hip','Knee','Ankle','Toes'), ('Leg','Shin','Foot')),
+                                      ('Arm', ('Shoulder','Elbow','Wrist'), ('Arm','ForeArm','Hand'))):
+            key = limb + suffix
+            ik[key] = dict(control=_one(idx, 'IK'+key, False), pole=_one(idx, 'Pole'+key, False),
+                           joints=[_one(jindex, 'IKX'+name+suffix, False) for name in stems[:3]],
+                           handle=_one(hindex, 'IK'+limb+'Handle'+suffix, False),
+                           fk=tuple('FK'+name+suffix for name in stems), src=tuple(side+name for name in src_stems))
     root = _one(idx, 'RootX_M', False)
     if root:
         nodes['RootX_M'] = root
-    pos, axes = _positions_and_axes(nodes, pivot=True)
+    reference_nodes = dict(nodes)
+    reference_nodes.update({key: chain['control'] for key, chain in ik.items() if chain['control']})
+    if reference == 'zero':
+        pos, matrices = _helper('zero_reference')['capture'](reference_nodes)
+        axes = {name: _axes(matrix) for name, matrix in matrices.items()}
+    else:
+        pos, axes = _positions_and_axes(reference_nodes, pivot=True)
     up = _up()
     heading = _heading(pos['FKShoulder_L'], pos['FKShoulder_R'], up)
     kind, drops = _target_reference_kind(pos, heading, up)
-    return dict(nodes=nodes, guid={node: _guid(node) for node in nodes.values()},
-                pos=pos, axes=axes, root=root, switches=switches, heading=heading,
-                label=candidate['label'], key=candidate['key'], rig_root=root_path,
-                pose_kind=kind, arm_drops=drops, calibration_frame=cmds.currentTime(q=True),
+    identifiers = list(reference_nodes.values()) + [plug.split('.')[0] for plug in modes.values()]
+    for chain in ik.values():
+        identifiers.extend(node for node in chain['joints'] + [chain['pole'], chain['handle']] if node)
+    return dict(nodes=nodes, guid={node: _guid(node) for node in identifiers}, ik=ik, modes=modes,
+                pos=pos, axes=axes, root=root, switches=[modes[name[4:]] for name in SWITCHES if name[4:] in modes],
+                heading=heading, label=candidate['label'], key=candidate['key'], rig_root=root_path,
+                pose_kind=kind, arm_drops=drops, reference=reference, calibration_frame=cmds.currentTime(q=True),
                 up=cmds.upAxis(q=True, axis=True))
 
 
-def _check_fk(plugs, t=None):
-    for plug in plugs:
-        if not cmds.objExists(plug):
-            raise ValueError(u'找不到已记录的 FK/IK 开关：' + plug)
-        v = cmds.getAttr(plug, time=t) if t is not None else cmds.getAttr(plug)
-        if abs(v) > 1e-3:
-            raise ValueError(u'请确认目标角色烘焙区间始终是 FK（FKIKBlend = 0）：' + plug +
-                             (u'，帧 {0:g}'.format(t) if t is not None else u''))
+def _mode_at(plug, frame):
+    value = cmds.getAttr(plug, time=frame)
+    if abs(value) <= 1e-3:
+        return 'FK'
+    if abs(value - 10.) <= 1e-3:
+        return 'IK'
+    raise ValueError(u'第 {0:g} 帧的 FK/IK 为混合状态，无法安全烘焙：{1}。'.format(frame, plug))
+
+
+def _modes_for_span(target, frames):
+    start, end = frames[0], frames[-1]
+    result = {name[4:]: 'FK' for name in SWITCHES}
+    for key, plug in target.get('modes', {}).items():
+        mode = _mode_at(plug, start)
+        keys = cmds.keyframe(plug, q=True, time=(start, end), timeChange=True) or []
+        # Sample the output frames, the switch's keys and midpoints; do not
+        # silently overwrite the switch or bake dormant controllers.
+        checks = set(frames) | set(keys)
+        checks.update((a+b)*.5 for a,b in zip(frames, frames[1:]))
+        if any(_mode_at(plug, frame) != mode for frame in sorted(checks)):
+            raise ValueError(u'目标范围内有 FK/IK 切换，请在切换处拆段应用：' + plug)
+        result[key] = mode
+    if result['Spine_M'] != 'FK':
+        raise ValueError(u'当前支持四肢 FK/IK，躯干需保持 FK。工具不会修改切换开关。')
+    return result
+
+
+def describe_application(source, target, start, edit_mode):
+    if edit_mode not in ('insert', 'overwrite', 'replace'):
+        raise ValueError(u'未知的动画写入模式。')
+    samples = _span(source, start)
+    modes = _modes_for_span(target, [t for _, t in samples])
+    layers = _helper('layer_edit')
+    layer = layers['current_layer']()
+    return dict(layer=layer, layer_label=layers['layer_label'](layer),
+                modes=u'双臂 {0}/{1} · 双腿 {2}/{3}（左／右）'.format(
+                    modes['Arm_L'], modes['Arm_R'], modes['Leg_L'], modes['Leg_R']))
 
 
 def _incoming_animation_only(plug):
@@ -310,15 +374,10 @@ def _writable(node, attrs):
             and _incoming_animation_only(node + '.' + attr)]
 
 
-def _parent(dag, node):
-    parent = dag.exclusiveMatrix()
-    opm = node + '.offsetParentMatrix'
-    if cmds.objExists(opm):
-        values = cmds.getAttr(opm)
-        if len(values) == 1:
-            values = values[0]
-        parent = om.MMatrix(values) * parent
-    return parent
+def _parent(dag, _node):
+    # The effective parent matrix already includes offsetParentMatrix in
+    # Maya 2020+ (and honours inheritsTransform). Do not multiply it twice.
+    return dag.exclusiveMatrix()
 
 
 def _near(e, prev):
@@ -405,25 +464,110 @@ def _arm_reference_axes(source, target, alignment):
     return axes
 
 
-def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
-    """Bake controller channels onto a new, time-bounded Override animLayer."""
+def _ik_plan(source, target, modes, alignment):
+    plan = []
+    skipped_fk = set()
+    for key, mode in sorted(modes.items()):
+        if mode != 'IK':
+            continue
+        chain = target['ik'][key]
+        controller, pole = chain['control'], chain['pole']
+        if (not controller or not pole or not chain['handle'] or not all(chain['joints']) or
+                any(name not in source['nodes'] for name in chain['src'])):
+            raise ValueError(u'找不到标准 AS IK 控制器、极向量、求解链或手柄：' + key)
+        if _writable(controller, POS+ROT) != list(POS+ROT) or _writable(pole, POS) != list(POS):
+            raise ValueError(u'IK 控制器或极向量所需通道被锁定／约束：' + key)
+        offset = target['axes'][key] * (source['axes'][chain['src'][-1]] * alignment).inverse()
+        plan.append(dict(key=key, control=controller, ctrl_dag=_dag(controller), pole=pole, pole_dag=_dag(pole),
+                         joints=[_dag(node) for node in chain['joints']], handle=_dag(chain['handle']),
+                         src=chain['src'], offset=offset))
+        skipped_fk.update(chain['fk'])
+    return plan, skipped_fk
+
+
+def _write_position(write, node, dag, frame, desired, pivot=False):
+    point = _pivot(dag) if pivot else _position(dag)
+    diff = (desired - point) * _parent(dag, node).inverse()
+    for attr, value, delta in zip(POS, cmds.getAttr(node+'.translate')[0], diff):
+        write(node, attr, frame, value + om.MDistance.internalToUI(delta))
+    cmds.dgdirty(node)
+
+
+def _initialize_ik(plan):
+    for chain in plan:
+        base, middle, end = (_position(dag) for dag in chain['joints'])
+        lengths = (middle-base).length(), (end-middle).length()
+        if min(lengths) < 1e-5:
+            raise ValueError(u'IK 求解链长度异常：' + chain['key'])
+        chain['lengths'] = lengths
+        # Store the existing pole direction as a fallback for straight frames.
+        chain['bend'] = _pivot(chain['pole_dag']) - middle
+        chain['pole_distance'] = max(0.5*sum(lengths), min(chain['bend'].length(), 3.*sum(lengths)))
+
+
+def _bake_ik(chain, frame, points, angles, alignment, write, prev, to_angle, from_angle):
+    a, b, c = (points[name] for name in chain['src'])
+    upper, lower = b-a, c-b
+    if min(upper.length(), lower.length()) < 1e-5:
+        raise ValueError(u'源骨架相邻关节重合，不能定位 IK：' + chain['key'])
+    start = _position(chain['joints'][0])
+    length1, length2 = chain['lengths']
+    middle = start + (upper.normal()*alignment)*length1
+    end = middle + (lower.normal()*alignment)*length2
+    ab = end - start
+    if ab.length() < 1e-5:
+        raise ValueError(u'源四肢折叠导致极向量不确定：' + chain['key'])
+    axis = ab.normal()
+    bend = middle - start - axis * ((middle-start)*axis)
+    if bend.length() < 0.015*min(length1, length2):
+        bend = chain['bend'] - axis * (chain['bend']*axis)
+        if bend.length() < 1e-5:
+            basis = min((om.MVector(1,0,0), om.MVector(0,1,0), om.MVector(0,0,1)), key=lambda v: abs(v*axis))
+            bend = basis - axis*(basis*axis)
+    bend = bend.normal()
+    chain['bend'] = bend
+
+    ctrl, dag = chain['control'], chain['ctrl_dag']
+    desired = chain['offset'] * angles[chain['src'][-1]] * alignment
+    for attr, value in zip(ROT, _vals(ctrl, dag, desired, prev[ctrl])):
+        write(ctrl, attr, frame, to_angle(value))
+    cmds.dgdirty(ctrl)
+    prev[ctrl] = [from_angle(v) for v in cmds.getAttr(ctrl+'.rotate')[0]]
+    if not _axes(dag.inclusiveMatrix()).isEquivalent(desired, 0.006):
+        raise RuntimeError(u'IK 控制器写入后旋转与预期不符：' + ctrl)
+    # Move the control by the handle's positional error. An unreachable
+    # solver ankle is not a reliable end-effector translation reference.
+    shift = end - _position(chain['handle'])
+    _write_position(write, ctrl, dag, frame, _position(dag)+shift)
+    _write_position(write, chain['pole'], chain['pole_dag'], frame,
+                    middle + bend*chain['pole_distance'], pivot=True)
+    residual = (_position(chain['joints'][-1]) - end).length()
+    if residual > max(0.15, 0.02*sum(chain['lengths'])):
+        raise RuntimeError(u'第 {0:g} 帧 IK 末端误差 {1:.2f} cm：{2}。请检查脚掌滚动、拉伸或 IK 空间。'.format(
+            frame, residual, chain['key']))
+
+
+def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS', edit_mode=None, target_layer=None):
+    """Apply one clip to the requested animation layer, with legacy new-layer API."""
     _unchanged(source['guid'])
     _unchanged(target['guid'])
     if source['up'] != target['up'] or not cmds.undoInfo(q=True, state=True):
         raise ValueError(u'请保持场景向上轴不变，并启用 Maya 撤销后再烘焙。')
+    editing = edit_mode is not None
+    layers = _helper('layer_edit') if editing else None
+    if editing and layers['current_layer']() != target_layer:
+        raise ValueError(u'当前动画层已改变，请重新确认后应用。')
     samples = _span(source, start)
     end = samples[-1][1]
-    for _, t in samples:
-        _check_fk(target['switches'], t)
-    for plug in target['switches']:
-        if any(abs(cmds.getAttr(plug, time=t)) > 1e-3
-               for t in cmds.keyframe(plug, q=True, time=(start, end), timeChange=True) or []):
-            raise ValueError(u'目标角色在烘焙范围内有 IK 关键帧：' + plug)
+    modes = _modes_for_span(target, [t for _, t in samples])
     alignment = source['heading'].inverse() * target['heading']
+    ik, skipped_fk = _ik_plan(source, target, modes, alignment)
     reference_axes = _arm_reference_axes(source, target, alignment)
     items = []
     missing = []
     for s, name, _required in CORE:
+        if name in skipped_fk:
+            continue
         node = target['nodes'].get(name)
         if not node or s not in source['nodes']:
             missing.append(name)
@@ -443,8 +587,15 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
         raise ValueError(u'找不到可写的 RootX_M 位移。可取消「转移根位移」后仅烘焙旋转。')
     scale = _root_scale(source, target) if root else None
     root_dag = _dag(root) if root else None
-    source_dags = {s: _dag(source['nodes'][s]) for s, _, _, _, _ in items}
-    pelvis = source_dags['Hips']
+    source_names = {s for s, _, _, _, _ in items} | {'Hips'}
+    for chain in ik:
+        source_names.update(chain['src'])
+    source_dags = {s: _dag(source['nodes'][s]) for s in source_names}
+    plugs = [node+'.'+attr for _, node, _, attrs, _ in items for attr in attrs]
+    plugs.extend(root+'.'+attr for attr in POS if root)
+    for chain in ik:
+        plugs.extend(chain['control']+'.'+attr for attr in POS+ROT)
+        plugs.extend(chain['pole']+'.'+attr for attr in POS)
     old_time = cmds.currentTime(q=True)
     auto = cmds.autoKeyframe(q=True, state=True)
     angle_degrees = cmds.currentUnit(q=True, angle=True) in ('deg', 'degree')
@@ -456,7 +607,8 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
     layer_prefs = {l: (cmds.animLayer(l, q=True, selected=True), cmds.animLayer(l, q=True, preferred=True))
                    for l in current_layers}
     partial = [node for _, node, _, attrs, _ in items if len(attrs) != 3]
-    cmds.undoInfo(openChunk=True, chunkName=layer_name + '_bake')
+    chunk = 'RGBMoCap_apply_' + uuid4().hex
+    cmds.undoInfo(openChunk=True, chunkName=chunk)
     try:
         cmds.autoKeyframe(state=False)
         # Re-evaluate edited keys synchronously, including constrained FK parents.
@@ -466,29 +618,34 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
         poses = []
         for s, _ in samples:
             cmds.currentTime(s, edit=True)
-            poses.append(({k: _axes(d.inclusiveMatrix()) for k,d in source_dags.items()}, _position(pelvis)))
-        src_first = poses[0][1]
+            poses.append(({k: _axes(d.inclusiveMatrix()) for k,d in source_dags.items()},
+                          {k: _position(d) for k,d in source_dags.items()}))
+        src_first = poses[0][1]['Hips']
         cmds.currentTime(start, edit=True)
         dst_first = _position(root_dag) if root else None
-        prev = {node: [from_angle(v) for v in cmds.getAttr(node + '.rotate')[0]] for _,node,_,_,_ in items}
-        layer = cmds.animLayer(layer_name, override=True, passthrough=True)
-        for _, node, _, attrs, _ in items:
-            for attr in attrs:
-                cmds.animLayer(layer, edit=True, attribute=node + '.' + attr)
-        if root:
-            for attr in POS:
-                cmds.animLayer(layer, edit=True, attribute=root + '.' + attr)
-        for t, weight in ((start - 0.001, 0), (start, 1), (end, 1), (end + 0.001, 0)):
-            cmds.setKeyframe(layer, attribute='weight', time=t, value=weight, outTangentType='step')
-        for (_, t), (angles, hips) in zip(samples, poses):
+        _initialize_ik(ik)
+        rotates = [node for _, node, _, _, _ in items] + [chain['control'] for chain in ik]
+        prev = {node: [from_angle(v) for v in cmds.getAttr(node + '.rotate')[0]] for node in rotates}
+        if editing:
+            layer = target_layer
+            layers['prepare'](layer, plugs, start, end, edit_mode)
+            writer = layers['key']
+        else:
+            layer = cmds.animLayer(layer_name, override=True, passthrough=True)
+            for plug in plugs:
+                cmds.animLayer(layer, edit=True, attribute=plug)
+            for t, weight in ((start - 0.001, 0), (start, 1), (end, 1), (end + 0.001, 0)):
+                cmds.setKeyframe(layer, attribute='weight', time=t, value=weight, outTangentType='step')
+            writer = _key
+
+        def write(node, attr, frame, value):
+            writer(layer, node, attr, frame, value)
+
+        for (_, t), (angles, points) in zip(samples, poses):
             cmds.currentTime(t, edit=True)
             if root:
-                req = dst_first + ((hips - src_first) * alignment) * scale
-                diff = (req - _position(root_dag)) * _parent(root_dag, root).inverse()
-                pos = cmds.getAttr(root + '.translate')[0]
-                for attr, value, delta in zip(POS, pos, diff):
-                    _key(layer, root, attr, t, value + om.MDistance.internalToUI(delta))
-                cmds.dgdirty(root)
+                req = dst_first + ((points['Hips'] - src_first) * alignment) * scale
+                _write_position(write, root, root_dag, t, req)
                 residual = (_position(root_dag) - req).length()
                 if residual > 0.05:
                     raise RuntimeError(u'RootX_M 在第 {0:g} 帧的位移误差为 {1:.3g} cm；请检查动画层或自定义空间开关。'.format(t, residual))
@@ -497,20 +654,27 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
                 values = _vals(node, dag, desired, prev[node])
                 for attr, value in zip(ROT, values):
                     if attr in attrs:
-                        _key(layer, node, attr, t, to_angle(value))
+                        write(node, attr, t, to_angle(value))
                 cmds.dgdirty(node)
                 prev[node] = [from_angle(v) for v in cmds.getAttr(node + '.rotate')[0]]
                 if len(attrs) == 3 and not _axes(dag.inclusiveMatrix()).isEquivalent(desired, 0.006):
                     raise RuntimeError(u'写入后控制器姿势与预期不符：{0}，帧 {1:g}'.format(node, t))
-        result = dict(layer=layer, controls=len(items), start=start, end=end, partial=partial,
-                      missing=missing, root_scale=scale, target=target['label'])
+            for chain in ik:
+                _bake_ik(chain, t, points, angles, alignment, write, prev, to_angle, from_angle)
+        label = layers['layer_label'](layer) if editing else layer
+        result = dict(layer=layer, layer_label=label, controls=len(items)+2*len(ik)+int(bool(root)),
+                      start=start, end=end, partial=partial, missing=missing, modes=modes,
+                      root_scale=scale, target=target['label'])
     except Exception:
-        cmds.currentTime(old_time, edit=True)
-        cmds.autoKeyframe(state=auto)
-        if eval_mode != 'off':
-            cmds.evaluationManager(mode=eval_mode)
-        cmds.undoInfo(closeChunk=True)
-        if layer:
+        try:
+            cmds.currentTime(old_time, edit=True)
+            cmds.autoKeyframe(state=auto)
+            if eval_mode != 'off':
+                cmds.evaluationManager(mode=eval_mode)
+        finally:
+            cmds.undoInfo(closeChunk=True)
+        # Also roll back a partially edited base layer (layer == None).
+        if cmds.undoInfo(q=True, undoName=True) == chunk:
             cmds.undo()
         raise
     else:
@@ -519,9 +683,10 @@ def bake(source, target, start, root_motion=True, layer_name='Kimodo_AS'):
             cmds.autoKeyframe(state=auto)
             if eval_mode != 'off':
                 cmds.evaluationManager(mode=eval_mode)
-            cmds.animLayer(layer, e=True, selected=False, preferred=False)
-            for l, (selected, preferred) in layer_prefs.items():
-                cmds.animLayer(l, e=True, selected=selected, preferred=preferred)
+            if not editing:
+                cmds.animLayer(layer, e=True, selected=False, preferred=False)
+                for l, (selected, preferred) in layer_prefs.items():
+                    cmds.animLayer(l, e=True, selected=selected, preferred=preferred)
         finally:
             cmds.undoInfo(closeChunk=True)
         return result

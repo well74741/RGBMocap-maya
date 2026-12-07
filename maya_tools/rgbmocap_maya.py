@@ -250,7 +250,7 @@ def show():
     window = cmds.window(WINDOW, title=u'RGBMoCap | 导入与 AS 重定向', widthHeight=(660, 720))
     cmds.scrollLayout(childResizable=True)
     column = cmds.columnLayout(adjustableColumn=True, rowSpacing=7)
-    cmds.text(label=u'Maya Connect：接收动作 → 选目标 → 裁剪 → 烘焙到新层。不会自动保存。', align='left')
+    cmds.text(label=u'Maya Connect：接收动作 → 选目标 → 裁剪 → 写入当前层。不会自动保存。', align='left')
     cmds.button(label=u'添加／更新工具架快捷入口', command=install_shelf)
     receive_status = cmds.text(label=u'本机接收器尚未启动。', align='left')
     cmds.text(label=u'收到的动作（不会自动导入或应用）', align='left')
@@ -286,18 +286,20 @@ def show():
         return row
 
     def profile_description(profile):
-        return u'{0}-pose · 第 {1:g} 帧（上臂下垂：左 {2:.0f}° / 右 {3:.0f}°）'.format(
-            profile['pose_kind'], profile['calibration_frame'], *profile['arm_drops'])
+        origin = (u'控制器归零基准（未实际归零）' if profile['reference'] == 'zero' else
+                  u'当前姿势 · 第 {0:g} 帧'.format(profile['calibration_frame']))
+        return u'{0}-pose · {1}（上臂下垂：左 {2:.0f}° / 右 {3:.0f}°）'.format(
+            profile['pose_kind'], origin, *profile['arm_drops'])
 
     def refresh_target_status(*_args):
         try:
             row = active_target()
             profile = profiles.get(row['key'])
-            if profile and profile.get('pose_kind'):
+            if profile and profile.get('reference'):
                 engine()['_unchanged'](profile['guid'])
                 summary = profile_description(profile)
             else:
-                summary = u'未校准 · 首次应用时从当前帧识别 A/T'
+                summary = u'首次应用会读取控制器归零基准，不会真正归零角色'
             message = u'目标：' + _text(row['label']) + u'\n' + summary
         except Exception as exc:
             message = _text(exc)
@@ -402,19 +404,24 @@ def show():
         except Exception as exc:
             output(u'接收失败：' + _text(exc))
 
-    def target_profile(row, recalibrate=False):
+    def target_profile(row, recalibrate=False, reference='zero'):
         profile = profiles.get(row['key'])
-        if recalibrate or not profile or not profile.get('pose_kind'):
-            profile = engine()['target_pose']([row['anchor']])
+        if recalibrate or not profile or not profile.get('reference'):
+            try:
+                profile = engine()['target_pose']([row['anchor']], reference=reference)
+            except ValueError as exc:
+                if reference == 'zero':
+                    raise ValueError(u'不能安全推算归零姿态。请切到角色的站立 A/T-pose，再点「使用当前姿势（备用）」。\n' + _text(exc))
+                raise
             profiles[row['key']] = profile
             refresh_target_status()
         else:
             engine()['_unchanged'](profile['guid'])
         return profile
 
-    def record_target(*_args):
+    def record_target(reference='zero'):
         try:
-            profile = target_profile(active_target(), recalibrate=True)
+            profile = target_profile(active_target(), recalibrate=True, reference=reference)
             output(u'已校准：' + profile_description(profile) + u'。未移动角色或写入关键帧。')
         except Exception as exc:
             output(u'未能校准目标（已有校准不变）：' + _text(exc))
@@ -438,6 +445,12 @@ def show():
             cmds.floatFieldGrp(trim_first, q=True, value1=True),
             cmds.floatFieldGrp(trim_last, q=True, value1=True))
 
+    edit_modes = (
+        ('insert', u'插入', u'仅向后移动当前层这些通道在起始帧及其后的关键帧；不移动其他通道。'),
+        ('overwrite', u'覆盖', u'仅清除当前层这些通道在目标帧段内的关键帧。保留范围外关键帧。'),
+        ('replace', u'全部替换', u'删除当前层这些通道的所有旧关键帧，含片段之外。其他通道、角色和层不动。'),
+    )
+
     def perform_bake(*_args):
         if state['busy']:
             return
@@ -447,19 +460,19 @@ def show():
             profile = target_profile(row)
             start = cmds.floatFieldGrp(bake_start, q=True, value1=True)
             root_motion = cmds.checkBox(root_flag, q=True, value=True)
-            name = cmds.textFieldGrp(layer_field, q=True, text=True).strip()
-            if not re.match(r'^[A-Za-z][A-Za-z0-9_]{0,63}$', name):
-                raise ValueError(u'动画层名称请使用英文字母开头的字母、数字和下划线。')
+            mode, label, impact = edit_modes[cmds.optionMenu(mode_field, q=True, select=True) - 1]
+            plan = engine()['describe_application'](source, profile, start, mode)
             first, last = source['frames']
-            message = u'目标：{0}\n校准：{1}\n源动作：{2:g}–{3:g}\n目标范围：{4:g}–{5:g}\n新层：{6}\n不修改其他角色，不保存场景。'.format(
-                row['label'], profile_description(profile), first, last, start, start+last-first, name)
-            yes, no = u'应用到这个角色', u'取消'
+            message = u'目标：{0}\n校准：{1}\n绑定模式：{2}\n源动作：{3:g}–{4:g}\n目标范围：{5:g}–{6:g}\n当前动画层：{7}\n写入：{8}\n{9}\n可撤销；不会保存场景。'.format(
+                row['label'], profile_description(profile), plan['modes'], first, last, start, start+last-first,
+                plan['layer_label'], label, impact)
+            yes, no = (u'确认替换关键帧' if mode == 'replace' else u'应用到当前层'), u'取消'
             if cmds.confirmDialog(title=u'RGBMoCap 重定向确认', message=message, button=[yes, no],
                                   defaultButton=no, cancelButton=no, dismissString=no) != yes:
                 return
             state['busy'] = True
-            result = engine()['bake'](source, profile, start, root_motion, layer_name=name)
-            output(u'已烘焙到 {layer}：{controls} 个控制器，{start:g}–{end:g} 帧。关闭此层可查看原动画。'.format(**result) +
+            result = engine()['bake'](source, profile, start, root_motion, edit_mode=mode, target_layer=plan['layer'])
+            output(u'已{0}到 '.format(label) + u'{layer_label}：{controls} 个控制器，{start:g}–{end:g} 帧。可用 Maya 撤销。'.format(**result) +
                    (u'\n部分轴被锁定，仅写入可用轴。' if result['partial'] else ''))
         except Exception as exc:
             output(u'重定向失败：' + _text(exc))
@@ -476,9 +489,12 @@ def show():
     cmds.button(label=u'使用当前选中控制器所属角色', command=use_selection)
     cmds.setParent(column)
     target_status = cmds.text(label=u'尚未选择目标。', align='left')
-    cmds.text(label=u'目标保持原有站立 A-pose 或 T-pose，四肢与躯干设为 FK。\n首次应用会自动识别当前帧；也可提前校准，再切回要编辑的帧。',
+    cmds.text(label=u'默认自动读取归零基准（A/T-pose），不归零角色。\n按目标起始帧的四肢 FK/IK 写入；不切换开关。躯干需为 FK。',
               align='left', wordWrap=True)
-    cmds.button(label=u'从当前帧自动校准 A/T-pose', command=record_target)
+    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    cmds.button(label=u'重算归零基准', command=lambda *_: record_target('zero'))
+    cmds.button(label=u'使用当前姿势（备用）', command=lambda *_: record_target('current'))
+    cmds.setParent(column)
     cmds.separator(style='in')
     trim_first = cmds.floatFieldGrp(label=u'源动作入点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
     trim_last = cmds.floatFieldGrp(label=u'源动作出点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
@@ -491,15 +507,18 @@ def show():
                                   value1=cmds.currentTime(q=True), changeCommand=update_duration)
     duration_label = cmds.text(label='', align='left', wordWrap=True)
     root_flag = cmds.checkBox(label=u'转移整体位移到 RootX_M（裁剪后的首帧为位移零点）', value=True)
-    layer_field = cmds.textFieldGrp(label=u'新动画层名', text='RGBMoCap_AS', adjustableColumn=2)
-    cmds.button(label=u'应用裁剪动作到当前目标…', height=32, command=perform_bake)
+    mode_field = cmds.optionMenu(label=u'当前动画层写入方式')
+    for _, label, _ in edit_modes:
+        cmds.menuItem(parent=mode_field, label=label)
+    cmds.optionMenu(mode_field, edit=True, select=2)
+    cmds.button(label=u'应用到当前动画层…', height=32, command=perform_bake)
     # dockControl reparents layouts; their old full UI paths then become stale.
     # Maya-generated leaf names are globally unique and survive the reparent.
     (file_field, reference_flag, report_field, receive_status, inbox, target_menu,
-     target_status, trim_first, trim_last, bake_start, duration_label, root_flag, layer_field) = [
+     target_status, trim_first, trim_last, bake_start, duration_label, root_flag, mode_field) = [
         control.rsplit('|', 1)[-1] for control in (
             file_field, reference_flag, report_field, receive_status, inbox, target_menu,
-            target_status, trim_first, trim_last, bake_start, duration_label, root_flag, layer_field)]
+            target_status, trim_first, trim_last, bake_start, duration_label, root_flag, mode_field)]
 
     def poll():
         if not state['alive'] or state['busy'] or state['receiver'] is None:
