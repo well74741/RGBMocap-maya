@@ -25,8 +25,8 @@ def load_tool():
 @unittest.skipIf(cmds is None, 'Requires Maya Python')
 class MayaToolsLauncherTests(unittest.TestCase):
     def tearDown(self):
-        if cmds.window('rgbMocapOfflineImport', exists=True):
-            cmds.deleteUI('rgbMocapOfflineImport', window=True)
+        if not cmds.about(batch=True) and cmds.workspaceControl('rgbMocapConnectWorkspaceControl', exists=True):
+            cmds.deleteUI('rgbMocapConnectWorkspaceControl')
 
     def test_repeated_load_reads_sibling_and_leaves_scene_unchanged(self):
         nodes = set(cmds.ls(uuid=True) or [])
@@ -41,10 +41,11 @@ class MayaToolsLauncherTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 first['show']()
         else:
-            first['show']()
-            second['show']()
-            self.assertEqual(cmds.window('rgbMocapOfflineImport', q=True, title=True),
-                             u'RGBMoCap | 导入与 AS 重定向')
+            old = first['show']()
+            panel = second['show']()
+            self.assertFalse(old.alive)
+            self.assertEqual(panel.windowTitle(), u'RGBMoCap · Maya Connect')
+            self.assertTrue(cmds.workspaceControl('rgbMocapConnectWorkspaceControl', exists=True))
         self.assertEqual(set(cmds.ls(uuid=True) or []), nodes)
 
 
