@@ -14,7 +14,7 @@
 2. 在右侧选择 **GVHMR**。首次测试单人身体动作时，可先关闭 **HTD 身体细化**、**FootMR 足部细化** 和 **HandFlow 手指动捕**。
 3. 打开 **模型管理器**。基础 GVHMR 需要 YOLO、GVHMR、HMR2、ViTPose 和 SMPL-X v1.1 Neutral。前四项支持自动下载；SMPL-X 需要本人通过[官方站点](https://smpl-x.is.tue.mpg.de/download.php)按提供方条款获取。解压标准 v1.1 的 ZIP 后，在「人体模型／SMPL-X 中性」一行导入 `models/smplx/SMPLX_NEUTRAL.npz`，不要选择 ZIP、`.pkl` 或移除发髻版本。
 4. 用 **文件 → 打开视频** 加载一段单人全身可见、镜头固定的短视频，点击 **重建 3D 动作**。重建及预览准备完成后，源人体会出现在三维视口。
-5. 需要带到 Maya 时，使用 **文件 → 导出 → FBX**。导入 Maya 得到的是源动作骨架；如果要让现有角色播放该动作，仍需对目标绑定做重定向。Maya 2020 固定启动代码和 AS FK 烘焙步骤见 [Maya 工具说明](maya_tools/README.md)，入口为 `maya_tools/rgbmocap_maya.py`。
+5. 需要带到 Maya 时，先打开 [Maya Connect](maya_tools/README.md) 面板，再点 RGBMoCap 的 **发送到 Maya…**。在 Maya 里接收后可手动切换多个 AS 目标角色、裁剪源动作入点／出点，并烘焙到独立动画层。仍可用 **文件 → 导出 → FBX** 的离线路线。Maya 入口为 `maya_tools/rgbmocap_maya.py`，面板可添加工具架快捷按钮，不需要每次粘贴代码。
 
 ## 许可与模型文件
 

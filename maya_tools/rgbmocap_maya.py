@@ -201,80 +201,366 @@ def _retarget_engine():
     return scope
 
 
+def _load_sibling(name):
+    path = os.path.join(os.path.dirname(_path(__file__)), name + '.py')
+    scope = {'__file__': path, '__name__': name}
+    with open(path, 'rb') as stream:
+        eval(compile(stream.read(), name + '.py', 'exec'), scope)
+    return scope
+
+
+def install_shelf(*_args):
+    """Explicitly add/update our own Shelf button; never change userSetup.py."""
+    choice = cmds.confirmDialog(title=u'安装 RGBMoCap 工具架入口',
+        message=u'在当前工具架添加一个从仓库重读脚本的按钮？不修改启动脚本。',
+        button=[u'添加按钮', u'取消'], defaultButton=u'取消', cancelButton=u'取消', dismissString=u'取消')
+    if choice != u'添加按钮':
+        return
+    top = mel.eval('$rgbShelf = $gShelfTopLevel')
+    shelf = cmds.tabLayout(top, q=True, selectTab=True)
+    if not shelf:
+        raise RuntimeError(u'请先选择一个 Maya 工具架标签。')
+    tag = 'RGBMoCapConnectLauncher'
+    path = _path(__file__).replace('\\', '/')
+    command = "p = {0!r}\ns = {{'__file__': p, '__name__': 'rgbmocap_maya'}}\nwith open(p, 'rb') as f:\n    eval(compile(f.read(), p, 'exec'), s)\ns['show']()".format(path)
+    buttons = [node for node in (cmds.shelfLayout(shelf, q=True, childArray=True) or [])
+               if cmds.objectTypeUI(node) == 'shelfButton' and cmds.shelfButton(node, q=True, docTag=True) == tag]
+    if buttons:
+        cmds.shelfButton(buttons[0], e=True, command=command, sourceType='python')
+    else:
+        cmds.shelfButton(parent=shelf, label='RGBMoCap', annotation=u'RGBMoCap Maya Connect',
+                         image='pythonFamily.png', imageOverlayLabel='MoCap', docTag=tag,
+                         command=command, sourceType='python')
+    cmds.inViewMessage(amg=u'RGBMoCap 入口已添加到当前工具架。', pos='topCenter', fade=True)
+
+
 def show():
+    if cmds.about(batch=True):
+        raise RuntimeError(u'请在 Maya 图形界面中打开 Connect。mayapy 仅用于测试导入和烘焙 API。')
+    # All Maya callbacks and imports run on the GUI main thread. The receiver
+    # only advertises availability and reads JSON; arrival never edits a scene.
+    previous = getattr(cmds, '_rgbmocap_connect_panel', None)
+    if previous:
+        previous['cleanup']()
+    dock = WINDOW + 'Dock'
+    if cmds.dockControl(dock, exists=True):
+        cmds.deleteUI(dock)
     if cmds.window(WINDOW, exists=True):
         cmds.deleteUI(WINDOW, window=True)
-    window = cmds.window(WINDOW, title=u'RGBMoCap | 导入与 AS 重定向', widthHeight=(660, 500))
-    cmds.columnLayout(adjustableColumn=True, rowSpacing=8)
-    cmds.text(label=u'先导入源 FBX；可选烘焙到 AdvancedSkeleton 的独立动画层。不会自动保存。', align='left')
+    window = cmds.window(WINDOW, title=u'RGBMoCap | 导入与 AS 重定向', widthHeight=(660, 720))
+    cmds.scrollLayout(childResizable=True)
+    column = cmds.columnLayout(adjustableColumn=True, rowSpacing=7)
+    cmds.text(label=u'Maya Connect：接收动作 → 选目标 → 裁剪 → 烘焙到新层。不会自动保存。', align='left')
+    cmds.button(label=u'添加／更新工具架快捷入口', command=install_shelf)
+    receive_status = cmds.text(label=u'本机接收器尚未启动。', align='left')
+    cmds.text(label=u'收到的动作（不会自动导入或应用）', align='left')
+    inbox = cmds.textScrollList(numberOfRows=3, allowMultiSelection=False, height=64)
+    cmds.button(label=u'导入选中收到的动作', command=lambda *_: receive_selected())
+    cmds.separator(style='in')
     file_field = cmds.textFieldButtonGrp(label='FBX', buttonLabel=u'浏览…', adjustableColumn=2)
-    report_field = cmds.scrollField(editable=False, wordWrap=True, height=170,
-                                   text=u'请选择 RGBMoCap 导出的带动画 FBX。')
-    state = dict(report=None, target=None, engine=None)
+    reference_flag = cmds.checkBox(label=u'源 FBX 含动作前置 T 姿势参考帧（Connect 自动保证）', value=False)
+    report_field = cmds.scrollField(editable=False, wordWrap=True, height=85, text=u'请选择本地 FBX，或等待 RGBMoCap 发送。')
+    state = dict(report=None, source=None, engine=None, targets=[], jobs=[], busy=False,
+                 receiver=None, timer=None, alive=True, callbacks=[], last_jobs=None)
+    # References are scene-local and tied to UUIDs, not a rig filename. They are
+    # discarded on scene new/open and validated again immediately before baking.
+    profiles = getattr(cmds, '_rgbmocap_target_profiles', None)
+    if profiles is None:
+        profiles = {}
+        cmds._rgbmocap_target_profiles = profiles
 
     def engine():
         if state['engine'] is None:
             state['engine'] = _retarget_engine()
         return state['engine']
 
+    def output(message):
+        cmds.scrollField(report_field, e=True, text=message)
+
+    def active_target():
+        index = cmds.optionMenu(target_menu, q=True, select=True) - 1
+        if not state['targets'] or not 0 <= index < len(state['targets']):
+            raise ValueError(u'请先选择目标绑定角色。')
+        row = state['targets'][index]
+        engine()['_unchanged']({row['anchor']: row['uuid']})
+        return row
+
+    def refresh_target_status(*_args):
+        try:
+            row = active_target()
+            profile = profiles.get(row['key'])
+            if profile:
+                engine()['_unchanged'](profile['guid'])
+            message = u'目标：' + _text(row['label']) + (u' · 已记录 FK T 姿势' if profile else u' · 尚未记录 FK T 姿势')
+        except Exception as exc:
+            message = _text(exc)
+        cmds.text(target_status, e=True, label=message)
+
+    def refresh_targets(*_args):
+        selected = None
+        try:
+            selected = active_target()['key']
+        except ValueError:
+            pass
+        state['targets'] = engine()['target_candidates']()
+        for item in cmds.optionMenu(target_menu, q=True, itemListLong=True) or []:
+            cmds.deleteUI(item)
+        if not state['targets']:
+            cmds.menuItem(parent=target_menu, label=u'没有检测到完整 AS FK 绑定')
+        for row in state['targets']:
+            cmds.menuItem(parent=target_menu, label=row['label'])
+        if selected:
+            for i, row in enumerate(state['targets']):
+                if row['key'] == selected:
+                    cmds.optionMenu(target_menu, e=True, select=i + 1)
+                    break
+        refresh_target_status()
+
+    def use_selection(*_args):
+        try:
+            selection = cmds.ls(selection=True, long=True) or []
+            refresh_targets()
+            row = engine()['candidate_for_selection'](selection, state['targets'])
+            index = next(i for i, item in enumerate(state['targets']) if item['key'] == row['key'])
+            cmds.optionMenu(target_menu, e=True, select=index + 1)
+            refresh_target_status()
+        except Exception as exc:
+            output(u'无法选择目标：' + _text(exc))
+
     def browse(*_args):
         paths = cmds.fileDialog2(fileMode=1, fileFilter='FBX (*.fbx)', caption=u'选取源动作 FBX') or []
         if paths:
             cmds.textFieldButtonGrp(file_field, e=True, text=paths[0])
 
-    def perform_import(*_args):
-        state['report'] = None
-        cmds.checkBox(reference_flag, e=True, value=False)
-        try:
-            state['report'] = import_fbx(cmds.textFieldButtonGrp(file_field, q=True, text=True))
-            text = _source_text(state['report'])
-        except Exception as exc:
-            text = u'导入失败：' + _text(exc)
-        cmds.scrollField(report_field, e=True, text=text)
+    def update_duration(*_args):
+        first = cmds.floatFieldGrp(trim_first, q=True, value1=True)
+        last = cmds.floatFieldGrp(trim_last, q=True, value1=True)
+        start = cmds.floatFieldGrp(bake_start, q=True, value1=True)
+        fps = state['report']['scene_fps'] if state['report'] else 0
+        if fps and first <= last:
+            label = u'保留 {0:g}–{1:g}（含端点），时长 {2:.3f} 秒；目标 {3:g}–{4:g} 帧。速度不变。'.format(
+                first, last, (last-first)/fps, start, start+last-first)
+        else:
+            label = u'导入并确认参考帧后设置源入点、出点；此操作裁剪动作，不拉伸时间。'
+        cmds.text(duration_label, e=True, label=label)
 
-    def record_target(*_args):
-        state['target'] = None
-        try:
-            selection = cmds.ls(selection=True, long=True) or []
-            state['target'] = engine()['target_pose'](selection)
-            message = u'已记录目标 FK T 姿势：' + _text(state['target']['label'])
-        except Exception as exc:
-            message = u'未能记录目标：' + _text(exc)
-        cmds.text(target_status, e=True, label=message)
-
-    def perform_bake(*_args):
-        if not state['report'] or state['target'] is None or not cmds.checkBox(reference_flag, q=True, value=True):
-            cmds.warning(u'请先导入源动作、确认 T 姿势参考帧，并记录目标角色的 FK T 姿势。')
+    def analyze_source(*_args):
+        state['source'] = None
+        if state['report'] is None or not cmds.checkBox(reference_flag, q=True, value=True):
             return
         try:
-            source = engine()['rgbmocap_source_pose'](state['report'])
+            state['source'] = engine()['rgbmocap_source_pose'](state['report'])
+            first, last = state['source']['frames']
+            cmds.floatFieldGrp(trim_first, e=True, value1=first)
+            cmds.floatFieldGrp(trim_last, e=True, value1=last)
+            update_duration()
+            output(_source_text(state['report']) + u'\n参考帧已识别；下面设置动作入点和出点。')
+        except Exception as exc:
+            output(u'参考帧检查失败：' + _text(exc))
+
+    def perform_import(*_args):
+        state['report'] = None
+        state['source'] = None
+        cmds.checkBox(reference_flag, e=True, value=False)
+        state['busy'] = True
+        try:
+            state['report'] = import_fbx(cmds.textFieldButtonGrp(file_field, q=True, text=True))
+            first, last = state['report']['frame_range'] or (0, 0)
+            cmds.floatFieldGrp(trim_first, e=True, value1=first)
+            cmds.floatFieldGrp(trim_last, e=True, value1=last)
+            output(_source_text(state['report']))
+            update_duration()
+        except Exception as exc:
+            output(u'导入失败：' + _text(exc))
+        finally:
+            state['busy'] = False
+
+    def receive_selected():
+        indexes = cmds.textScrollList(inbox, q=True, selectIndexedItem=True) or []
+        if not indexes:
+            output(u'请先在收到的动作列表中选择一项。')
+            return
+        try:
+            job = state['jobs'][indexes[0] - 1]
+            # Validate the addressed manifest again when the user imports it.
+            current = state['queue']['pending'](state['receiver'].id)
+            job = next(row for row in current if row['id'] == job['id'])
+            cmds.textFieldButtonGrp(file_field, e=True, text=job['fbx_path'])
+            perform_import()
+            if state['report']:
+                cmds.checkBox(reference_flag, e=True, value=True)
+                analyze_source()
+                state['queue']['acknowledge'](state['receiver'].id, job['id'])
+                poll()
+        except Exception as exc:
+            output(u'接收失败：' + _text(exc))
+
+    def record_target(*_args):
+        try:
+            row = active_target()
+            profiles[row['key']] = engine()['target_pose']([row['anchor']])
+            refresh_target_status()
+        except Exception as exc:
+            output(u'未能记录目标：' + _text(exc))
+
+    def trim_at_current(field):
+        cmds.floatFieldGrp(field, e=True, value1=cmds.currentTime(q=True))
+        update_duration()
+
+    def preview_trim(*_args):
+        try:
+            source = require_source()
+            cmds.playbackOptions(minTime=source['frames'][0], maxTime=source['frames'][1])
+            cmds.currentTime(source['frames'][0])
+        except Exception as exc:
+            output(u'无法预览裁剪：' + _text(exc))
+
+    def require_source():
+        if state['source'] is None:
+            raise ValueError(u'请先导入源动作，并勾选、检查前置 T 姿势参考帧。')
+        return engine()['trimmed_source'](state['source'],
+            cmds.floatFieldGrp(trim_first, q=True, value1=True),
+            cmds.floatFieldGrp(trim_last, q=True, value1=True))
+
+    def perform_bake(*_args):
+        if state['busy']:
+            return
+        try:
+            row = active_target()
+            profile = profiles.get(row['key'])
+            if profile is None:
+                raise ValueError(u'当前目标尚未校准，请记录这个角色的 FK T 姿势。')
+            source = require_source()
             start = cmds.floatFieldGrp(bake_start, q=True, value1=True)
             root_motion = cmds.checkBox(root_flag, q=True, value=True)
-            yes, no = u'烘焙到新层', u'取消'
-            caption = u'目标：{0}\n参考帧 {1:g} 不写入；动作从目标第 {2:g} 帧开始。只写 FK 控制器，不保存场景。'.format(
-                state['target']['label'], source['reference_frame'], start)
-            if cmds.confirmDialog(title=u'RGBMoCap 重定向', message=caption, button=[yes, no],
+            name = cmds.textFieldGrp(layer_field, q=True, text=True).strip()
+            if not re.match(r'^[A-Za-z][A-Za-z0-9_]{0,63}$', name):
+                raise ValueError(u'动画层名称请使用英文字母开头的字母、数字和下划线。')
+            first, last = source['frames']
+            message = u'目标：{0}\n源动作：{1:g}–{2:g}\n目标范围：{3:g}–{4:g}\n新层：{5}\n不修改其他角色，不保存场景。'.format(
+                row['label'], first, last, start, start+last-first, name)
+            yes, no = u'应用到这个角色', u'取消'
+            if cmds.confirmDialog(title=u'RGBMoCap 重定向确认', message=message, button=[yes, no],
                                   defaultButton=no, cancelButton=no, dismissString=no) != yes:
                 return
-            result = engine()['bake'](source, state['target'], start, root_motion, layer_name='RGBMoCap_AS')
-            text = u'已烘焙到 {layer}：{controls} 个控制器，{start:g}–{end:g} 帧。关闭该层可查看原动画。'.format(**result)
-            if result['partial']:
-                text += u'\n存在锁定或被驱动的轴，仅写入了可用轴。'
+            state['busy'] = True
+            result = engine()['bake'](source, profile, start, root_motion, layer_name=name)
+            output(u'已烘焙到 {layer}：{controls} 个控制器，{start:g}–{end:g} 帧。关闭此层可查看原动画。'.format(**result) +
+                   (u'\n部分轴被锁定，仅写入可用轴。' if result['partial'] else ''))
         except Exception as exc:
-            text = u'重定向失败：' + _text(exc)
-        cmds.scrollField(report_field, e=True, text=text)
+            output(u'重定向失败：' + _text(exc))
+        finally:
+            state['busy'] = False
 
     cmds.textFieldButtonGrp(file_field, e=True, buttonCommand=browse)
-    cmds.button(label=u'导入源动作', height=32, command=perform_import)
+    cmds.checkBox(reference_flag, e=True, changeCommand=analyze_source)
+    cmds.button(label=u'导入本地源 FBX', height=28, command=perform_import)
     cmds.separator(style='in')
-    cmds.text(label=u'重定向到 AS：将四肢和躯干切到 FK，摆成 T 姿势，只选一个目标控制器。', align='left')
-    reference_flag = cmds.checkBox(label=u'源 FBX 已在动作之前导出 T 姿势参考帧', value=False)
-    cmds.button(label=u'记录所选角色的 FK T 姿势', command=record_target)
-    target_status = cmds.text(label=u'尚未记录目标角色。', align='left')
-    bake_start = cmds.floatFieldGrp(label=u'目标起始帧', numberOfFields=1, value1=cmds.currentTime(q=True))
-    root_flag = cmds.checkBox(label=u'转移整体位移到 RootX_M', value=True)
-    cmds.button(label=u'烘焙到新动画层…', height=32, command=perform_bake)
-    cmds.showWindow(window)
+    target_menu = cmds.optionMenu(label=u'目标绑定', changeCommand=refresh_target_status)
+    cmds.rowLayout(numberOfColumns=2, adjustableColumn=2)
+    cmds.button(label=u'刷新场景角色', command=refresh_targets)
+    cmds.button(label=u'使用当前选中控制器所属角色', command=use_selection)
+    cmds.setParent(column)
+    target_status = cmds.text(label=u'尚未选择目标。', align='left')
+    cmds.text(label=u'首次校准：目标四肢与躯干切到 FK 并摆好 T 姿势，只记录当前选中的角色。', align='left')
+    cmds.button(label=u'记录当前目标的 FK T 姿势', command=record_target)
+    cmds.separator(style='in')
+    trim_first = cmds.floatFieldGrp(label=u'源动作入点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
+    trim_last = cmds.floatFieldGrp(label=u'源动作出点', numberOfFields=1, precision=3, value1=0, changeCommand=update_duration)
+    cmds.rowLayout(numberOfColumns=3, adjustableColumn=3)
+    cmds.button(label=u'当前帧设为入点', command=lambda *_: trim_at_current(trim_first))
+    cmds.button(label=u'当前帧设为出点', command=lambda *_: trim_at_current(trim_last))
+    cmds.button(label=u'预览裁剪帧段', command=preview_trim)
+    cmds.setParent(column)
+    bake_start = cmds.floatFieldGrp(label=u'目标起始帧', numberOfFields=1, precision=3,
+                                  value1=cmds.currentTime(q=True), changeCommand=update_duration)
+    duration_label = cmds.text(label='', align='left', wordWrap=True)
+    root_flag = cmds.checkBox(label=u'转移整体位移到 RootX_M（裁剪后的首帧为位移零点）', value=True)
+    layer_field = cmds.textFieldGrp(label=u'新动画层名', text='RGBMoCap_AS', adjustableColumn=2)
+    cmds.button(label=u'应用裁剪动作到当前目标…', height=32, command=perform_bake)
+    # dockControl reparents layouts; their old full UI paths then become stale.
+    # Maya-generated leaf names are globally unique and survive the reparent.
+    (file_field, reference_flag, report_field, receive_status, inbox, target_menu,
+     target_status, trim_first, trim_last, bake_start, duration_label, root_flag, layer_field) = [
+        control.rsplit('|', 1)[-1] for control in (
+            file_field, reference_flag, report_field, receive_status, inbox, target_menu,
+            target_status, trim_first, trim_last, bake_start, duration_label, root_flag, layer_field)]
+
+    def poll():
+        if not state['alive'] or state['busy'] or state['receiver'] is None:
+            return
+        try:
+            scene = cmds.file(q=True, sceneName=True) or u'未保存场景'
+            state['receiver'].heartbeat(scene=scene)
+            jobs = state['queue']['pending'](state['receiver'].id)
+            marker = tuple((job['id'], job['label']) for job in jobs)
+            if marker != state['last_jobs']:
+                state['jobs'] = jobs
+                cmds.textScrollList(inbox, e=True, removeAll=True)
+                for job in jobs:
+                    cmds.textScrollList(inbox, e=True, append=_text(job['label']) + u' · ' + job['id'][:8])
+                state['last_jobs'] = marker
+            cmds.text(receive_status, e=True, label=u'已连接本机 RGBMoCap · 接收器 ' + state['receiver'].id[:8] + u' · 等待发送')
+        except Exception as exc:
+            cmds.text(receive_status, e=True, label=u'接收器错误：' + _text(exc))
+
+    def scene_changed(*_args):
+        profiles.clear()
+        state['report'] = None
+        state['source'] = None
+        cmds.checkBox(reference_flag, e=True, value=False)
+        refresh_targets()
+        update_duration()
+
+    def cleanup(*_args):
+        if not state['alive']:
+            return
+        state['alive'] = False
+        if state['timer'] is not None:
+            state['timer'].stop()
+            state['timer'].deleteLater()
+        if state['receiver'] is not None:
+            state['receiver'].close()
+        for callback in state['callbacks']:
+            if cmds.scriptJob(exists=callback):
+                cmds.scriptJob(kill=callback, force=True)
+        state['callbacks'] = []
+
+    state['cleanup'] = cleanup
+    state['ui'] = dict(inbox=inbox, target=target_menu, reference=reference_flag, first=trim_first,
+                       last=trim_last, start=bake_start, target_status=target_status, report=report_field)
+    state['actions'] = dict(refresh_targets=refresh_targets, use_selection=use_selection,
+                            record_target=record_target, receive_selected=receive_selected,
+                            analyze_source=analyze_source, update_duration=update_duration,
+                            require_source=require_source, poll=poll)
+    cmds._rgbmocap_connect_panel = state
+    refresh_targets()
+    update_duration()
+    cmds.window(window, e=True, closeCommand=cleanup)
+    if not cmds.about(batch=True):
+        try:
+            try:
+                from PySide2 import QtCore
+            except ImportError:
+                from PySide6 import QtCore
+            queue = _load_sibling('connect_queue')
+            state['queue'] = queue
+            state['receiver'] = queue['Receiver'](u'Maya ' + cmds.about(version=True) + u' · PID ' + str(os.getpid()),
+                scene=cmds.file(q=True, sceneName=True) or u'未保存场景')
+            state['timer'] = QtCore.QTimer()
+            state['timer'].setInterval(3000)
+            state['timer'].timeout.connect(poll)
+            state['timer'].start()
+            poll()
+        except Exception as exc:
+            cmds.text(receive_status, e=True, label=u'接收器未启用，本地 FBX 仍可使用：' + _text(exc))
+        for event in ('NewSceneOpened', 'SceneOpened'):
+            state['callbacks'].append(cmds.scriptJob(event=[event, scene_changed], protected=True))
+        cmds.dockControl(dock, label=u'RGBMoCap Maya Connect', area='right', allowedArea=['left', 'right'],
+                         content=window, width=660, closeCommand=cleanup)
+        state['callbacks'].append(cmds.scriptJob(uiDeleted=[dock, cleanup], runOnce=True))
+    else:
+        cmds.showWindow(window)
     return window
 
 

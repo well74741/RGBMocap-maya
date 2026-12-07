@@ -172,12 +172,61 @@ def rgbmocap_source_pose(report):
                 fps=report['scene_fps'], up=report['scene_up'], reference_frame=first)
 
 
+def target_candidates():
+    """Find AS rigs by full DAG subtree, not namespace alone (read-only)."""
+    transforms = cmds.ls(type='transform', long=True) or []
+    required = set(name for _, name, required in CORE if required)
+    rows = []
+    for anchor in transforms:
+        ns, _, name = _leaf(anchor).rpartition(':')
+        if name != 'FKRoot_M':
+            continue
+        parent = anchor.rpartition('|')[0]
+        best = None
+        while parent:
+            subtree = [node for node in transforms if node == parent or node.startswith(parent + '|')]
+            index = _by_leaf(subtree, ns)
+            if len(index.get('FKRoot_M', [])) > 1:
+                break
+            if all(len(index.get(name, [])) == 1 for name in required):
+                # Take the largest unique rig subtree so mode switches and
+                # RootX siblings are included. Stop before a second same-ns rig.
+                if any(len(index.get(name, [])) > 1 for _, name, _ in CORE):
+                    break
+                identity = _guid(anchor)
+                best = dict(key=(identity, anchor), uuid=identity, root=parent, anchor=anchor, namespace=ns,
+                            label=(ns or u'无命名空间') + u' · ' + parent)
+            parent = parent.rpartition('|')[0]
+        if best:
+            rows.append(best)
+    return sorted(rows, key=lambda row: row['label'])
+
+
+def candidate_for_selection(selection, candidates=None):
+    if len(selection) != 1:
+        raise ValueError(u'请只选目标角色的一个控制器，或在目标列表里选择。')
+    paths = cmds.ls(selection[0], long=True) or []
+    if len(paths) != 1 or cmds.nodeType(paths[0]) != 'transform':
+        raise ValueError(u'所选控制器不唯一或不是变换节点。')
+    picked = paths[0]
+    ns = _leaf(picked).rpartition(':')[0]
+    rows = target_candidates() if candidates is None else candidates
+    matches = [row for row in rows if row['namespace'] == ns and
+               (picked == row['root'] or picked.startswith(row['root'] + '|') or
+                row['root'].startswith(picked + '|'))]
+    if len(matches) != 1:
+        raise ValueError(u'无法唯一确定目标角色。请选角色内部的 FK 控制器，不要选多个绑定的公共组。')
+    return matches[0]
+
+
 def target_pose(selection):
-    """Capture the selected character's current FK T-pose, without posing it."""
-    if len(selection) != 1 or cmds.nodeType(selection[0]) != 'transform':
-        raise ValueError(u'请在视口中只选择目标角色的一个控制器。')
-    ns = _leaf(selection[0]).rpartition(':')[0]
-    idx = _by_leaf(cmds.ls(type='transform', long=True) or [], ns)
+    """Capture one selected rig's FK T-pose, without changing any other rig."""
+    candidate = candidate_for_selection(selection)
+    ns = candidate['namespace']
+    root_path = candidate['root']
+    subtree = [node for node in (cmds.ls(type='transform', long=True) or [])
+               if node == root_path or node.startswith(root_path + '|')]
+    idx = _by_leaf(subtree, ns)
     nodes = {name: _one(idx, name, required) for _, name, required in CORE}
     nodes = {name: node for name, node in nodes.items() if node}
     picked = selection[0]
@@ -202,7 +251,8 @@ def target_pose(selection):
     return dict(nodes=nodes, guid={node: _guid(node) for node in nodes.values()},
                 pos=pos, axes=axes, root=root, switches=switches,
                 heading=_heading(pos['FKShoulder_L'], pos['FKShoulder_R'], up),
-                label=ns or u'无命名空间', up=cmds.upAxis(q=True, axis=True))
+                label=candidate['label'], key=candidate['key'], rig_root=root_path,
+                up=cmds.upAxis(q=True, axis=True))
 
 
 def _check_fk(plugs, t=None):
@@ -260,8 +310,23 @@ def _vals(node, dag, desired, prev):
     return _near(e, prev)
 
 
+def trimmed_source(source, first, last):
+    """Trim animation samples without changing its calibration pose or playback speed."""
+    lo, hi = source['frames']
+    first, last = float(first), float(last)
+    if any(math.isnan(value) or math.isinf(value) for value in (first, last)):
+        raise ValueError(u'源动作入点和出点必须是有限帧数。')
+    if first < lo - 1e-5 or last > hi + 1e-5 or first > last:
+        raise ValueError(u'源范围无效。可用动作范围为 {0:g}–{1:g} 帧（不包含 T 姿势）。'.format(lo, hi))
+    result = dict(source)
+    result['frames'] = (max(first, lo), min(last, hi))
+    return result
+
+
 def _span(source, start):
     first, last = source['frames']
+    if any(math.isnan(value) or math.isinf(value) for value in (first, last)) or last < first:
+        raise ValueError(u'源动作帧段无效。')
     fps = 1.0 / om.MTime(1.0, om.MTime.uiUnit()).asUnits(om.MTime.kSeconds)
     if abs(fps - source['fps']) > 1e-6 or source['up'] != cmds.upAxis(q=True, axis=True):
         raise ValueError(u'场景帧率或向上轴已变化。请重新导入源动作。')

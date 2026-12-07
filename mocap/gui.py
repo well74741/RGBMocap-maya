@@ -603,9 +603,10 @@ from .prompthmr_ui import PromptHMRWorkspace
 from .preview_export_ui import PreviewExportWorkspace
 
 from .object_tracking_ui import ObjectWorkspace
+from .maya_connect_ui import MayaConnectWorkspace
 
 
-class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
+class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
     def __init__(self, video: Path | None = None):
         super().__init__()
         self.setWindowTitle('RGB MoCap | 动作工作台')
@@ -780,6 +781,10 @@ class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,Promp
         character=self.selected_character()
         self.export_action.setText('导出角色…' if character else '导出…')
         self.export_action.setEnabled(not self.busy and (bool(character.get('takes')) and not character.get('needs_retarget') if character else self.source_export_available()))
+        maya_supported = tool.key not in ('gemx', 'vidihand2') and not character
+        can_send_maya = not self.busy and not self.contact_saving and maya_supported and self.source_export_available()
+        self.send_maya_button.setEnabled(can_send_maya)
+        self.send_maya_action.setEnabled(can_send_maya)
         export_tip = '将当前片段或已勾选人物的所有片段导出为 FBX、BVH 或便携 Blender 项目。'
         if character:
             export_tip = '选择角色导出格式以及是否包含网格。PMX 角色也可导出 VMD 动作。'

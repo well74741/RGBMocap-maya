@@ -35,11 +35,14 @@ class MayaToolsLauncherTests(unittest.TestCase):
         self.assertEqual(os.path.basename(engine['__file__']), 'as_fk_retarget.py')
         self.assertTrue(callable(engine['rgbmocap_source_pose']))
         self.assertTrue(callable(engine['target_pose']))
-        first['show']()
         second = load_tool()
         self.assertIsNot(first['show'], second['show'])
-        second['show']()
-        if not cmds.about(batch=True):
+        if cmds.about(batch=True):
+            with self.assertRaises(RuntimeError):
+                first['show']()
+        else:
+            first['show']()
+            second['show']()
             self.assertEqual(cmds.window('rgbMocapOfflineImport', q=True, title=True),
                              u'RGBMoCap | 导入与 AS 重定向')
         self.assertEqual(set(cmds.ls(uuid=True) or []), nodes)
