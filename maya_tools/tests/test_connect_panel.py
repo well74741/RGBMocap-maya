@@ -28,13 +28,20 @@ def run(project, fbx, screenshot=None):
     queue = panel.queue
     assert not old.alive and old_id not in [row['id'] for row in queue['list_receivers']()]
     assert set(cmds.ls(uuid=True) or []) == before
-    assert cmds.workspaceControl(dock, exists=True)
+    assert panel.isWindow() and not cmds.workspaceControl(dock, exists=True)
+    assert old.time_callback is None and panel.time_callback is not None
     assert panel.mode.currentIndex() == 1 and not panel.apply_button.isEnabled()
     assert not panel.advanced.isChecked()
 
     test_nodes = []
     confirm = panel.confirm_write
+    previous_time = cmds.currentTime(q=True)
+    previous_options = first['_playback_range']()
+    previous_loop = cmds.playbackOptions(q=True, loop=True)
+    group = None
     try:
+        # Move the Maya playhead after opening: import must use the live value.
+        cmds.currentTime(101)
         job = queue['publish'](panel.receiver.id, fbx, '测试动作 · 走步', 30.)
         panel.poll()
         assert any(row['id'] == job['id'] for row in panel.jobs)
@@ -43,40 +50,69 @@ def run(project, fbx, screenshot=None):
         assert panel.report and panel.source, panel.details.toPlainText()
         assert not any(row['id'] == job['id'] for row in queue['pending'](panel.receiver.id))
         source = panel.source
-        lo, hi = source['frames']
-        assert panel.source_sampler is not None and abs(panel.preview_frame - lo) < 1e-5
-        time_before = cmds.currentTime(q=True)
+        preview = panel.native_preview
+        assert preview and panel.preview_synced, panel.details.toPlainText()
+        group = preview.group
+        assert cmds.listRelatives(group, ad=True, type='mesh')
+        root = '|' + source['nodes']['Hips'].split('|')[1]
+        assert not cmds.getAttr(root + '.lodVisibility')
+        assert panel.start.value() == cmds.currentTime(q=True) == 101
+        lo, hi = panel.bounds
+        assert source['frames'][0] <= lo <= hi <= source['frames'][1]
+        assert isinstance(panel.first.value(), int) and isinstance(panel.last.value(), int)
+        assert panel.clip._playhead == lo
         nodes_before = set(cmds.ls(uuid=True) or [])
+        options_before = first['_playback_range']()
         panel.clip.seekRequested.emit(hi)
-        assert panel.preview_frame == hi and cmds.currentTime(q=True) == time_before
+        assert cmds.currentTime(q=True) == 101 + hi - lo and panel.clip._playhead == hi
+        cmds.currentTime(102)
+        assert panel.clip._playhead == lo+1
         panel.clip.rangeEdited.emit(lo+1.6, hi-1.6)
-        assert abs(panel.first.value() - (lo+1.6)) < 1e-5
-        assert abs(panel.require_source()['frames'][1] - (hi-1.6)) < 1e-5
-        panel.first.setValue(lo+1.4)
-        assert abs(panel.require_source()['frames'][0] - (lo+1.4)) < 1e-5
-        assert panel.source['frames'] == (lo, hi)
-        panel.seek(panel.first.value())
-        panel.toggle_preview()
+        assert panel.trim == (lo+2, hi-2)
+        assert cmds.currentTime(q=True) == 101 and panel.clip._playhead == lo+2
+        panel.first.setValue(lo+1)
+        assert panel.require_source()['frames'] == (lo+1, hi-2)
+        assert first['_playback_range']() == options_before  # Scrubbing never re-ranges Maya.
+        assert set(cmds.ls(uuid=True) or []) == nodes_before  # Retiming reuses existing DG.
+        panel.start.setValue(200)
+        assert cmds.currentTime(q=True) == 200 and panel.clip._playhead == lo+1
+        panel.show_full_timeline()
+        assert cmds.playbackOptions(q=True, minTime=True) == 199
+        assert cmds.playbackOptions(q=True, maxTime=True) == 199 + hi - lo
+        cmds.currentTime(214)
+        panel.use_maya_start()
+        assert panel.start.value() == 214 and panel.clip._playhead == lo+1
+        panel.start.setValue(101)
+        panel.show_full_timeline()
+        assert cmds.playbackOptions(q=True, minTime=True) == 100
+        assert cmds.playbackOptions(q=True, maxTime=True) == 100 + hi - lo
+        # Start real Maya playback, not the prior panel timer or a simulated signal.
+        cmds.playbackOptions(loop='continuous')
+        panel.play_button.click()
+        assert cmds.play(q=True, state=True)
+        assert cmds.playbackOptions(q=True, minTime=True) == 101
+        assert cmds.playbackOptions(q=True, maxTime=True) == 101 + hi-2 - (lo+1)
         wait = QtCore.QEventLoop()
-        QtCore.QTimer.singleShot(100, wait.quit)
+        QtCore.QTimer.singleShot(175, wait.quit)
         (getattr(wait, 'exec', None) or wait.exec_)()
-        assert panel.preview_frame > panel.first.value()
-        panel.stop_preview()
-        assert cmds.currentTime(q=True) == time_before
-        assert set(cmds.ls(uuid=True) or []) == nodes_before
+        panel.pause_maya()
+        assert panel.clip._playhead == cmds.currentTime(q=True) - panel.offset()
+        assert not cmds.play(q=True, state=True)
 
         # Create only test-owned controls with neutral offsets. Do not open a rig asset.
         for title, shift in (('ConnectDemoA', 0.), ('ConnectDemoB', 300.)):
             root = cmds.createNode('transform', name=title)
             test_nodes.append(root)
+            motion_root = cmds.createNode('transform', name='RootX_M', parent=root)
+            motion_root = '|' + root + '|' + motion_root.rsplit('|', 1)[-1]
             for src, dst, required in panel.engine['CORE']:
                 if src not in source['pos']:
                     assert not required
                     continue
-                group = cmds.createNode('transform', name=title+'Offset'+dst, parent=root)
+                offset_group = cmds.createNode('transform', name=title+'Offset'+dst, parent=motion_root)
                 pos = source['pos'][src]
-                cmds.xform(group, ws=True, translation=(pos.x+shift,pos.y,pos.z))
-                cmds.createNode('transform', name=dst, parent=group)
+                cmds.xform(offset_group, ws=True, translation=(pos.x+shift,pos.y,pos.z))
+                cmds.createNode('transform', name=dst, parent=offset_group)
         panel.refresh_targets()
         assert panel.target.currentIndex() == 0  # No implicit target when multiple are present.
         assert panel.target.count() == 3
@@ -86,8 +122,6 @@ def run(project, fbx, screenshot=None):
         assert 'ConnectDemoB' in panel.destination.text()
         assert 'BaseAnimation' in panel.destination.text()
         assert panel.apply_button.isEnabled()
-        assert panel.target_sampler is not None
-        assert 'Hips' in panel.target_sampler.pose()
 
         # Verify the Replace confirmation displays the context and cancel does not write keys.
         panel.mode.setCurrentIndex(2)
@@ -121,21 +155,38 @@ def run(project, fbx, screenshot=None):
         for node in test_nodes:
             descendants = cmds.listRelatives(node, ad=True, fullPath=True, type='transform') or []
             assert not any(cmds.keyframe(ctrl, q=True, keyframeCount=True) for ctrl in descendants)
+        # Perform a real write on the disposable target and compare curve times
+        # to the native viewport span the user just played.
         panel.mode.setCurrentIndex(1)
-        QtWidgets.QApplication.processEvents()
+        panel.confirm_write = lambda message, destructive: not destructive
+        panel.apply_button.click()
+        panel.confirm_write = confirm
+        span = (panel.start.value(), panel.start.value() + panel.trim[1] - panel.trim[0])
+        controls = cmds.listRelatives(test_nodes[-1], ad=True, fullPath=True, type='transform') or []
+        keys = cmds.keyframe(controls, q=True, timeChange=True) or []
+        assert keys and (min(keys), max(keys)) == span, panel.details.toPlainText()
+        assert span == (cmds.playbackOptions(q=True, minTime=True), cmds.playbackOptions(q=True, maxTime=True))
         if screenshot:
-            panel.scroll.ensureWidgetVisible(panel.preview_block, 0, 0)
+            panel.resize(460, 800)
+            panel.seek(panel.trim[0]+1)
             QtWidgets.QApplication.processEvents()
             assert panel.grab().save(screenshot)
-        print('PASS: dock reload, explicit inbox import, independent playback, target preview, trim wiring and safe confirmation')
+        print('PASS: floating window, native playback, whole-frame bidirectional trim, matching key span and safe confirmation')
     finally:
         panel.confirm_write = confirm
+        raw = panel.report['namespace'] if panel.report else None
+        panel.pause_maya()
+        rid = panel.receiver.id
+        panel.close()
+        QtWidgets.QApplication.processEvents()
+        assert not panel.alive and rid not in [row['id'] for row in queue['list_receivers']()]
+        closed = panel.time_callback is None and (group is None or not cmds.objExists(group))
         for node in test_nodes:
             if cmds.objExists(node):
                 cmds.delete(node)
-        if panel.report:
-            cmds.namespace(removeNamespace=':' + panel.report['namespace'], deleteNamespaceContent=True)
-        rid = panel.receiver.id
-        cmds.workspaceControl(dock, edit=True, close=True)
-        QtWidgets.QApplication.processEvents()
-        assert not panel.alive and rid not in [row['id'] for row in queue['list_receivers']()]
+        if raw:
+            cmds.namespace(removeNamespace=':' + raw, deleteNamespaceContent=True)
+        cmds.playbackOptions(**previous_options)
+        cmds.playbackOptions(loop=previous_loop)
+        cmds.currentTime(previous_time)
+    assert closed, (panel.time_callback, group, cmds.objExists(group) if group else None)

@@ -129,11 +129,12 @@ def _inspect_source(path, namespace, imported):
                 scene_linear_unit=cmds.currentUnit(q=True, linear=True), warnings=warnings)
 
 
-def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True):
+def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True, hide_source=False):
     """Import into a new root namespace and return a source clip report.
 
-    The active scene is not saved. Existing characters are not keyed or used as
-    import targets. Call in Maya's main thread.
+    When used as a viewport preview's data source, hide only the FBX's newly
+    imported top-level transforms. Do not resize the source or change its keys.
+    The active scene is not saved. Call in Maya's main thread.
     """
     path = _fbx_path(path)
     namespace = _next_namespace(namespace_prefix)
@@ -157,7 +158,16 @@ def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True):
                 imported = cmds.file(path, i=True, type='FBX', namespace=absolute,
                                      mergeNamespacesOnClash=True, returnNewNodes=True,
                                      executeScriptNodes=False)
-            return _inspect_source(path, namespace, imported)
+            report = _inspect_source(path, namespace, imported)
+            if hide_source:
+                transforms = set(node for node in (cmds.ls(imported, transforms=True, long=True) or [])
+                                 if _in_namespace(node, namespace))
+                for node in sorted(transforms):
+                    if node.rpartition('|')[0] not in transforms:
+                        # lodVisibility is independent of FBX visibility curves
+                        # and leaves scale, joint radius and animation untouched.
+                        cmds.setAttr(node + '.lodVisibility', False)
+            return report
         except Exception as exc:
             # In Maya 2020 the FBX plug-in's node creation does not reliably undo.
             # Clean up only the new namespace reserved for this failed import.
