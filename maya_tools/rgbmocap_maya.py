@@ -3,6 +3,7 @@
 from __future__ import division
 
 from contextlib import contextmanager
+import math
 import os
 import re
 import sys
@@ -104,10 +105,14 @@ def _has_joint_parent(joint, joints):
     return False
 
 
+def _source_transforms(imported, namespace):
+    # Include joints and any parent transform carrying root motion.
+    return sorted({node for node in (cmds.ls(imported, transforms=True, long=True) or [])
+                   if _in_namespace(node, namespace)}) if imported else []
+
+
 def _inspect_source(path, namespace, imported):
-    # Transforms include joints and any parent transform carrying root motion.
-    transforms = sorted(node for node in (cmds.ls(imported, transforms=True, long=True) or [])
-                        if _in_namespace(node, namespace)) if imported else []
+    transforms = _source_transforms(imported, namespace)
     if not transforms:
         raise RuntimeError(u'FBX 没有导入可用的变换节点。')
     joints = sorted(cmds.ls(transforms, exactType='joint', long=True) or [])
@@ -129,12 +134,70 @@ def _inspect_source(path, namespace, imported):
                 scene_linear_unit=cmds.currentUnit(q=True, linear=True), warnings=warnings)
 
 
-def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True, hide_source=False):
+def _normalize_source_forward(report, imported):
+    """Rotate only this import, about the scene's vertical axis at world origin."""
+    report['forward_yaw_degrees'] = None
+    try:
+        source = _retarget_engine()['rgbmocap_source_pose'](report)
+        y_up = report['scene_up'] == 'y'
+        up = om.MVector(0, 1, 0) if y_up else om.MVector(0, 0, 1)
+        target = om.MVector(0, 0, 1) if y_up else om.MVector(0, -1, 0)
+        # The third row of the T-reference heading matrix is signed forward.
+        heading = source['heading']
+        forward = om.MVector(heading[8], heading[9], heading[10])
+        yaw = math.atan2((forward ^ target) * up, forward * target)
+        if math.isnan(yaw):
+            raise ValueError(u'源参考帧的朝向无效。')
+        if abs(yaw) < 1e-6:
+            report['forward_yaw_degrees'] = 0.0
+            return None
+
+        namespace = report['namespace']
+        transforms = _source_transforms(imported, namespace)
+        roots = {node for node in transforms if node.count('|') == 1}
+        if not roots or any('|' + node.split('|', 2)[1] not in roots for node in transforms):
+            raise ValueError(u'源变换不完全位于本次导入的独立层级内。')
+        owned = set(cmds.ls(imported, long=True) or [])
+        for root in roots:
+            descendants = cmds.listRelatives(root, allDescendents=True, fullPath=True) or []
+            if any(node not in owned or not _in_namespace(node, namespace) for node in descendants):
+                raise ValueError(u'不旋转包含本次 FBX 之外节点的层级。')
+        for node in transforms:
+            dag = om.MSelectionList().add(node).getDagPath(0)
+            inherits = node + '.inheritsTransform'
+            if (om.MFnDagNode(dag).isInstanced(True) or not cmds.getAttr(inherits) or
+                    cmds.connectionInfo(inherits, isDestination=True)):
+                raise ValueError(u'源变换包含实例或无法持续继承父级变换的节点。')
+    except ValueError as exc:
+        report['warnings'].append(u'未统一源朝向：' + _text(exc))
+        return None
+
+    # Relative parenting under an identity transform leaves original channels,
+    # pivots and joint orientation alone. Do not wire new joint inverse scales.
+    group = cmds.createNode('transform', name=':' + namespace + ':Forward#', skipSelect=True)
+    wrapper = '|' + group.rsplit('|', 1)[-1].lstrip(':')
+    cmds.parent(sorted(roots), wrapper, relative=True, noInvScale=True)
+    children = set(cmds.listRelatives(wrapper, children=True, fullPath=True) or [])
+    if children != {wrapper + root for root in roots}:
+        raise RuntimeError(u'无法完整归组本次 FBX 的源层级。')
+    attr = '.rotateY' if y_up else '.rotateZ'
+    cmds.setAttr(wrapper + attr, om.MAngle(yaw, om.MAngle.kRadians).asUnits(om.MAngle.uiUnit()))
+    # Only top paths changed; all joints are below the world roots just parented.
+    for key in ('joints', 'joint_roots'):
+        report[key] = [wrapper + node for node in report[key]]
+    report['forward_yaw_degrees'] = math.degrees(yaw)
+    return wrapper
+
+
+def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True, hide_source=False,
+               canonical_forward=False):
     """Import into a new root namespace and return a source clip report.
 
+    Opt in to aligning a verified prepended RGBMoCap T-reference to Y-up +Z
+    (Z-up -Y). The static yaw affects the whole source, not its keys or Maya's
+    scene axes. Unsupported sources keep their imported heading with a warning.
     When used as a viewport preview's data source, hide only the FBX's newly
-    imported top-level transforms. Do not resize the source or change its keys.
-    The active scene is not saved. Call in Maya's main thread.
+    imported top-level transforms. The scene is not saved. Call in Maya's main thread.
     """
     path = _fbx_path(path)
     namespace = _next_namespace(namespace_prefix)
@@ -159,14 +222,17 @@ def import_fbx(path, namespace_prefix=NAMESPACE, include_animation=True, hide_so
                                      mergeNamespacesOnClash=True, returnNewNodes=True,
                                      executeScriptNodes=False)
             report = _inspect_source(path, namespace, imported)
+            wrapper = _normalize_source_forward(report, imported) if canonical_forward else None
             if hide_source:
-                transforms = set(node for node in (cmds.ls(imported, transforms=True, long=True) or [])
-                                 if _in_namespace(node, namespace))
-                for node in sorted(transforms):
-                    if node.rpartition('|')[0] not in transforms:
-                        # lodVisibility is independent of FBX visibility curves
-                        # and leaves scale, joint radius and animation untouched.
-                        cmds.setAttr(node + '.lodVisibility', False)
+                if wrapper:
+                    roots = [wrapper]
+                else:
+                    transforms = set(_source_transforms(imported, namespace))
+                    roots = sorted(node for node in transforms if node.rpartition('|')[0] not in transforms)
+                for node in roots:
+                    # lodVisibility is independent of FBX visibility curves
+                    # and leaves scale, joint radius and animation untouched.
+                    cmds.setAttr(node + '.lodVisibility', False)
             return report
         except Exception as exc:
             # In Maya 2020 the FBX plug-in's node creation does not reliably undo.
@@ -198,6 +264,8 @@ def _source_text(report):
              u'源轨关键帧（按场景帧率）：' + (u'{0:g} 至 {1:g}'.format(*span) if span else u'无'),
              u'骨骼：{0} 根（共 {1} 个骨架根）'.format(len(report['joints']), len(report['joint_roots']))]
     lines.extend(u'  ' + _text(j) for j in report['joint_roots'])
+    if report.get('forward_yaw_degrees') is not None:
+        lines.append(u'源参考姿势朝前：' + (u'+Z' if report['scene_up'] == 'y' else u'−Y'))
     lines.extend(u'注意：' + warning for warning in report['warnings'])
     lines.append(u'未向目标角色写入关键帧。Maya 2020 的 FBX 导入不能可靠撤销，请在测试场景试用。')
     return u'\n'.join(lines)

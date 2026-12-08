@@ -34,6 +34,7 @@ def run(project, fbx, screenshot=None):
     assert old.time_callback is None and panel.time_callback is not None
     assert panel.mode.currentIndex() == 1 and not panel.apply_button.isEnabled()
     assert not panel.advanced.isChecked()
+    assert panel.panel_preview_toggle.isChecked() and panel.panel_preview.isVisible()
 
     test_nodes = []
     confirm = panel.confirm_write
@@ -62,6 +63,9 @@ def run(project, fbx, screenshot=None):
         source_namespaces.append(panel.report['namespace'])
         assert not any(row['id'] == job['id'] for row in queue['pending'](panel.receiver.id))
         source = panel.source
+        assert panel.report['forward_yaw_degrees'] is not None
+        expected_front = (0., 0., 1.) if source['up'] == 'y' else (0., -1., 0.)
+        assert all(abs(source['heading'][8+i] - direction) < 1e-5 for i, direction in enumerate(expected_front))
         preview = panel.native_preview
         assert preview and panel.preview_synced, panel.details.toPlainText()
         group = preview.group
@@ -109,8 +113,8 @@ def run(project, fbx, screenshot=None):
         assert panel.clip._playhead == cmds.currentTime(q=True) - panel.offset()
         assert not cmds.play(q=True, state=True)
 
-        # Expand a single synchronized panel mannequin, with no added scene nodes.
-        panel.panel_preview_toggle.click()
+        # A single synchronized mannequin is already visible without adding scene nodes.
+        assert panel.panel_preview.isVisible()
         panel.seek(panel.trim[0]+1)
         wait_for_events()
         faces = panel.panel_preview._faces
@@ -240,13 +244,30 @@ def run(project, fbx, screenshot=None):
         keys = cmds.keyframe(controls, q=True, timeChange=True) or []
         assert keys and (min(keys), max(keys)) == span, panel.details.toPlainText()
         assert span == (cmds.playbackOptions(q=True, minTime=True), cmds.playbackOptions(q=True, maxTime=True))
+        def flow_rect(widget):
+            viewport = panel.scroll.viewport()
+            return QtCore.QRect(widget.mapTo(viewport, QtCore.QPoint()), widget.size())
+
+        panel.resize(350, 550)
+        wait_for_events()
+        assert flow_rect(panel.preview_host).bottom() < flow_rect(panel.trim_host).top()
+        assert flow_rect(panel.trim_host).bottom() < flow_rect(panel.write_card).top()
+        assert panel.scroll.horizontalScrollBar().maximum() == 0
+        panel.scroll.ensureWidgetVisible(panel.apply_button, 0, 4)
+        wait_for_events()
+        assert panel.scroll.viewport().rect().contains(flow_rect(panel.apply_button))
+
+        panel.resize(750, 850)
+        wait_for_events()
+        panel.scroll.verticalScrollBar().setValue(0)
+        panel.seek(panel.trim[0]+1)
+        wait_for_events()
+        assert flow_rect(panel.preview_host).right() < flow_rect(panel.trim_host).left()
+        for widget in (panel.panel_preview, panel.clip, panel.first, panel.last, panel.apply_button):
+            assert panel.scroll.viewport().rect().contains(flow_rect(widget)), (widget.accessibleName(), flow_rect(widget))
         if screenshot:
-            panel.resize(480, 840)
-            panel.seek(panel.trim[0]+1)
-            panel.scroll.ensureWidgetVisible(panel.clip, 0, 0)
-            wait_for_events()
             assert panel.grab().save(screenshot)
-        print('PASS: synchronized panel and native preview, reversible preview removal, local library reopening, and matching bake span')
+        print('PASS: default preview and wide/compact layout, normalized heading, library reopening, and matching bake span')
     finally:
         panel.confirm_write = confirm
         if panel.report and panel.report['namespace'] not in source_namespaces:

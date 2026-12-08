@@ -35,6 +35,7 @@ QLabel[muted="true"] { color: #b3c0d4; }
 QLabel#connectStatus, QLabel#connectRange { color: #a9cfff; }
 QLabel#connectNotice { color: #c0cfe2; }
 QPushButton, QToolButton { border: 1px solid #4b5d77; background: #303f56; border-radius: 5px; padding: 6px 9px; }
+QPushButton[compact="true"], QToolButton[compact="true"] { padding: 5px; }
 QPushButton:hover, QToolButton:hover { background: #3c506d; border-color: #81afea; }
 QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus { border-color: #8dbbfa; }
 QPushButton:disabled, QToolButton:disabled { color: #8f9bb0; background: #273448; border-color: #3e4c62; }
@@ -169,7 +170,7 @@ class ConnectPanel(QtWidgets.QWidget):
 
         scroll = self.scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
         body = QtWidgets.QWidget()
         body.setObjectName('connectBody')
         content = QtWidgets.QVBoxLayout(body)
@@ -203,26 +204,74 @@ class ConnectPanel(QtWidgets.QWidget):
         self.target = QtWidgets.QComboBox()
         self.target.setAccessibleName('目标绑定角色')
         self.target.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.target.setMinimumContentsLength(13)
+        self.target.setMinimumContentsLength(9)
         self.target.currentIndexChanged.connect(self.refresh_target_status)
-        box.addWidget(self.target)
         row = QtWidgets.QHBoxLayout()
-        row.addWidget(_button('使用选中角色', self.use_selection), 1)
+        row.addWidget(self.target, 1)
+        row.addWidget(_button('使用选中角色', self.use_selection))
         row.addWidget(_button('刷新', self.refresh_targets))
         box.addLayout(row)
         self.target_status = _label('', True)
         box.addWidget(self.target_status)
-        self.preview_timestamp = _label('简模在 Maya 视口中预览，裁剪轨与 Maya 时间轴同步。', True)
-        box.addWidget(self.preview_timestamp)
+
+        self.preview_trim_layout = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.TopToBottom)
+        self.preview_trim_layout.setSpacing(10)
+        box.addLayout(self.preview_trim_layout)
+        self.preview_host = QtWidgets.QWidget()
+        preview_layout = QtWidgets.QVBoxLayout(self.preview_host)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.trim_host = QtWidgets.QWidget()
+        trim_layout = QtWidgets.QVBoxLayout(self.trim_host)
+        trim_layout.setContentsMargins(0, 0, 0, 0)
+        self.preview_trim_layout.addWidget(self.preview_host, 1)
+        self.preview_trim_layout.addWidget(self.trim_host, 1)
+
+        row = QtWidgets.QHBoxLayout()
+        self.panel_preview_toggle = QtWidgets.QToolButton()
+        self.panel_preview_toggle.setCheckable(True)
+        self.panel_preview_toggle.setText('面板预览')
+        self.panel_preview_toggle.setChecked(True)
+        self.panel_preview_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.panel_preview_toggle.setArrowType(QtCore.Qt.DownArrow)
+        self.panel_preview_toggle.toggled.connect(self.toggle_panel_preview)
+        self.focus_button = _button('聚焦简模', self.focus_preview)
+        self.viewport_toggle = _button('生成视口预览', self.toggle_viewport_preview)
+        for widget in (self.panel_preview_toggle, self.focus_button, self.viewport_toggle):
+            widget.setProperty('compact', True)
+        row.addWidget(self.panel_preview_toggle, 1)
+        row.addWidget(self.focus_button)
+        row.addWidget(self.viewport_toggle)
+        preview_layout.addLayout(row)
+        self.panel_preview = preview_class(self.preview_host, accent='#75e5cb', head_scale=self.preview_api['HEAD_SCALE'])
+        self.panel_preview.setAccessibleName('源动作 · 面板预览')
+        self.panel_preview.setMinimumHeight(180)
+        self.panel_preview.setMaximumHeight(265)
+        self.panel_preview.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.panel_preview.setEmptyText('导入动作后，在这里预览完整人偶。')
+        self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
+        preview_layout.addWidget(self.panel_preview, 1)
+
+        self.preview_timestamp = _label('裁剪轨与 Maya 时间轴同步。', True)
+        trim_layout.addWidget(self.preview_timestamp)
         self.clip = clip_class()
         self.clip.setSnapToFrames(True)
         self.clip.rangeEdited.connect(self.edit_trim)
         self.clip.seekRequested.connect(self.seek)
-        box.addWidget(self.clip)
+        trim_layout.addWidget(self.clip)
+        row = QtWidgets.QHBoxLayout()
+        reset = _button('恢复全段', self.reset_trim)
+        self.play_button = _button('播放保留段', self.play_trim)
+        self.play_button.setToolTip('将 Maya 播放范围设为最终写入区间，并用 Maya 自身播放。')
+        self.full_time_button = _button('时间轴看全段', self.show_full_timeline)
+        self.full_time_button.setToolTip('在 Maya 时间轴上显示整个源动作的映射范围，保留当前裁剪。')
+        self.range_actions = [reset]
+        row.addWidget(reset, 1)
+        row.addWidget(self.play_button, 1)
+        row.addWidget(self.full_time_button, 1)
+        trim_layout.addLayout(row)
         grid = QtWidgets.QGridLayout()
         self.first = _spin('源动作首帧')
         self.last = _spin('源动作尾帧')
-        self.range_actions = []
         for i, (name, field) in enumerate((('首帧', self.first), ('尾帧', self.last))):
             label = _label(name)
             label.setBuddy(field)
@@ -234,43 +283,11 @@ class ConnectPanel(QtWidgets.QWidget):
             field.valueChanged.connect(partial(self.field_changed, field))
             self.range_actions.extend((field, here))
         grid.setColumnStretch(1, 1)
-        box.addLayout(grid)
-        row = QtWidgets.QHBoxLayout()
-        reset = _button('恢复全段', self.reset_trim)
-        self.play_button = _button('播放保留段', self.play_trim)
-        self.play_button.setToolTip('将 Maya 播放范围设为最终写入区间，并用 Maya 自身播放。')
-        self.focus_button = _button('聚焦简模', self.focus_preview)
-        self.full_time_button = _button('时间轴看全段', self.show_full_timeline)
-        self.full_time_button.setToolTip('在 Maya 时间轴上显示整个源动作的映射范围，保留当前裁剪。')
-        self.range_actions.append(reset)
-        row.addWidget(reset)
-        row.addWidget(self.play_button)
-        row.addWidget(self.full_time_button)
-        row.addStretch()
-        box.insertLayout(box.indexOf(self.clip) + 1, row)
+        trim_layout.addLayout(grid)
         self.range_label = _label('导入动作后即可拖动首尾。')
         self.range_label.setObjectName('connectRange')
-        box.addWidget(self.range_label)
+        trim_layout.addWidget(self.range_label)
         content.addWidget(card)
-
-        row = QtWidgets.QHBoxLayout()
-        self.panel_preview_toggle = QtWidgets.QToolButton()
-        self.panel_preview_toggle.setCheckable(True)
-        self.panel_preview_toggle.setText('面板预览')
-        self.panel_preview_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-        self.panel_preview_toggle.setArrowType(QtCore.Qt.RightArrow)
-        self.panel_preview_toggle.toggled.connect(self.toggle_panel_preview)
-        self.viewport_toggle = _button('生成视口预览', self.toggle_viewport_preview)
-        row.addWidget(self.panel_preview_toggle, 1)
-        row.addWidget(self.focus_button)
-        row.addWidget(self.viewport_toggle)
-        box.insertLayout(box.indexOf(self.clip), row)
-        self.panel_preview = preview_class(card, accent='#75e5cb', head_scale=self.preview_api['HEAD_SCALE'])
-        self.panel_preview.setAccessibleName('源动作 · 面板预览')
-        self.panel_preview.setMinimumHeight(170)
-        self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
-        self.panel_preview.hide()
-        box.insertWidget(box.indexOf(self.clip), self.panel_preview)
 
         advanced = QtWidgets.QToolButton()
         advanced.setText('高级选项：本地 FBX、校准、工具架')
@@ -307,10 +324,10 @@ class ConnectPanel(QtWidgets.QWidget):
         advanced.toggled.connect(advanced_body.setVisible)
         advanced.toggled.connect(lambda checked: advanced.setArrowType(QtCore.Qt.DownArrow if checked else QtCore.Qt.RightArrow))
         self.advanced = advanced
-        content.addStretch()
 
-        # Fixed footer: editing context is never scrolled away with the source list.
+        # One scroll flow: nothing floats over the preview, trim strip or write card.
         card, box = _card('03  写入动画')
+        self.write_card = card
         self.destination = _label('目标：未选择   |   层：未读取')
         box.addWidget(self.destination)
         row = QtWidgets.QHBoxLayout()
@@ -325,27 +342,48 @@ class ConnectPanel(QtWidgets.QWidget):
         row.addWidget(_label('应用起始帧'))
         row.addWidget(self.start, 1)
         row.addWidget(_button('取 Maya 当前帧', self.use_maya_start))
-        box.addLayout(row)
+        self.write_controls = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.TopToBottom)
+        self.write_controls.addLayout(row, 3)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(_label('写入方式'))
         row.addWidget(self.mode, 1)
-        box.addLayout(row)
+        self.write_controls.addLayout(row, 2)
+        box.addLayout(self.write_controls)
         self.mode_hint = _label('', True)
         box.addWidget(self.mode_hint)
         self.root_motion = QtWidgets.QCheckBox('转移根位移（RootX_M）')
         self.root_motion.setChecked(True)
-        box.addWidget(self.root_motion)
         self.apply_button = _button('应用到当前动画层…', self.perform_bake)
         self.apply_button.setObjectName('connectApply')
-        box.addWidget(self.apply_button)
+        self.apply_controls = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.TopToBottom)
+        self.apply_controls.addWidget(self.root_motion)
+        self.apply_controls.addWidget(self.apply_button, 1)
+        box.addLayout(self.apply_controls)
         self.notice = _label('等待导入源动作。')
         self.notice.setWordWrap(False)
         self.notice.setMinimumWidth(0)
         self.notice.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.notice.setObjectName('connectNotice')
         box.addWidget(self.notice)
-        outer.addWidget(card)
+        content.insertWidget(content.indexOf(advanced), card)
+        content.addStretch()
         self.update_mode()
+
+    def reflow(self):
+        if not hasattr(self, 'apply_controls'):
+            return
+        left_to_right = QtWidgets.QBoxLayout.LeftToRight
+        top_to_bottom = QtWidgets.QBoxLayout.TopToBottom
+        minimum_columns = self.preview_host.minimumSizeHint().width() + self.trim_host.minimumSizeHint().width() + 58
+        wide = self.width() >= max(620, minimum_columns)
+        self.preview_trim_layout.setDirection(left_to_right if wide and self.panel_preview_toggle.isChecked() else top_to_bottom)
+        compact = left_to_right if self.width() >= 590 else top_to_bottom
+        self.write_controls.setDirection(compact)
+        self.apply_controls.setDirection(compact)
+
+    def resizeEvent(self, event):
+        super(ConnectPanel, self).resizeEvent(event)
+        self.reflow()
 
     def start_receiving(self):
         try:
@@ -619,7 +657,7 @@ class ConnectPanel(QtWidgets.QWidget):
             _put(self.reference, self.reference.setChecked, bool(known_reference))
             self.clear_trim()
             _put(self.start, self.start.setValue, _nearest_frame(cmds.currentTime(q=True)))
-            self.report = self.api['import_fbx'](path, hide_source=True)
+            self.report = self.api['import_fbx'](path, hide_source=True, canonical_forward=bool(known_reference))
             imported = True
             self.source_label = self.text(label or os.path.splitext(os.path.basename(self.report['path']))[0])
             self.loaded_source.setText('已导入：' + self.source_label)
@@ -687,6 +725,7 @@ class ConnectPanel(QtWidgets.QWidget):
     def toggle_panel_preview(self, expanded):
         self.panel_preview_toggle.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
         self.panel_preview.setVisible(expanded)
+        self.reflow()
         if expanded:
             self.update_playhead()
         else:
@@ -943,7 +982,7 @@ class ConnectPanel(QtWidgets.QWidget):
         self.focus_button.setEnabled(synced)
         self.viewport_toggle.setEnabled(ready)
         self.viewport_toggle.setText('生成视口预览' if self.native_preview is None else '移除预览')
-        self.panel_preview_toggle.setEnabled(ready)
+        self.panel_preview_toggle.setEnabled(not self.busy)
         self.full_time_button.setEnabled(ready)
         for widget in self.range_actions:
             widget.setEnabled(ready)
@@ -1041,9 +1080,13 @@ def open_panel(api):
     panel = ConnectPanel(api)
     cmds._rgbmocap_qt_panel = panel
     try:
-        screen = panel.screen() if hasattr(panel, 'screen') else None
-        height = min(760, screen.availableGeometry().height() - 80) if screen else 760
-        panel.resize(450, height)
+        parent = panel.parentWidget()
+        host = parent.windowHandle() if parent is not None else None
+        screen = host.screen() if host is not None else QtWidgets.QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen else QtCore.QRect(0, 0, 900, 850)
+        width = max(panel.minimumWidth(), min(750, available.width() - 60))
+        height = min(850, available.height() - 60)
+        panel.resize(width, height)
         panel.show()
         panel.start_receiving()
     except Exception:
