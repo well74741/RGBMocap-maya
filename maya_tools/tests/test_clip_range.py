@@ -107,6 +107,31 @@ class ClipRangeBarTest(unittest.TestCase):
         self.assertEqual(len(self.seeks), 2)
         self.assertEqual(self.edits, [])
 
+    def test_playhead_drags_continuously_and_snaps_without_editing(self):
+        self.bar.setRange(0, 100)
+        self.bar.setSelection(20, 80)
+        self.bar.setSnapToFrames(True)
+        self.bar.setPlayhead(30)
+        self.bar.seekRequested.connect(self.bar.setPlayhead)
+        start = self.point(self.bar._frame_x(30, self.track))
+        QTest.mousePress(self.window, QtCore.Qt.LeftButton, pos=start)
+        for frame in (48, 67):
+            end = self.point(self.bar._frame_x(frame, self.track))
+            QTest.mouseMove(self.window, end)
+            self.assertEqual(self.seeks[-1], frame)
+        QTest.mouseRelease(self.window, QtCore.Qt.LeftButton, pos=end)
+        self.assertEqual(self.seeks, [48, 67])
+        self.assertEqual(self.edits, [])
+        self.assertEqual(self.bar._selection, (20, 80))
+
+    def test_dragging_blue_range_keeps_the_length(self):
+        self.bar.setRange(0, 100)
+        self.bar.setSelection(20, 60)
+        self.bar.setSnapToFrames(True)
+        self.drag(self.point(self.bar._frame_x(35, self.track)), self.point(self.bar._frame_x(50, self.track)))
+        self.assertEqual(self.edits, [(35, 75)])
+        self.assertEqual(self.seeks, [])
+
     def test_setters_bounds_changes_and_show_are_silent(self):
         lo, hi = -2.987654321, 20.3456789123
         self.bar.setRange(lo, hi)

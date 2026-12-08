@@ -11,8 +11,10 @@ def run(project, fbx):
     from maya.api import OpenMaya as om
     sys.path.insert(0, project)
     from rgbmocap_maya import _load_sibling, _playback_range, _retarget_engine, import_fbx
-    preview_type = _load_sibling('native_preview')['NativePreview']
+    preview_api = _load_sibling('native_preview')
+    preview_type = preview_api['NativePreview']
     engine = _retarget_engine()
+    assert preview_api['HEAD_SCALE'] == 1.30
     mel.eval('source "currentTimeUnitToDisplayFPSString.mel";')
 
     def world(path):
@@ -83,6 +85,7 @@ def run(project, fbx):
         assert 165 < height_cm < 195, height_cm
         assert not cmds.getAttr(raw_root + '.visibility')
 
+        sampler = preview_api['SourcePose'](source, engine)
         # Use the bake engine's exact frame pairing, including the non-integer tail.
         shifted = dict(source, frames=(2.0, source['frames'][1]))
         for start in (102.0, -400.0, 48600.25, 6.0):
@@ -92,9 +95,14 @@ def run(project, fbx):
                 cmds.currentTime(raw_frame)
                 expected = {name: world(path) for name, path in source['nodes'].items()}
                 cmds.currentTime(timeline_frame)
+                sample = sampler.pose(raw_frame)
+                assert abs(cmds.currentTime(q=True) - timeline_frame) < 1e-6
                 for name, path in clones.items():
                     actual = world(path)
                     assert actual.isEquivalent(expected[name], 2e-5), (up, raw_frame, timeline_frame, name)
+                    mtx = expected[name]
+                    x, y, z = sample[name]
+                    assert (om.MVector(x, y, z) - om.MVector(mtx[12], mtx[13], mtx[14]) * sampler.front).length() < 2e-5
         assert snapshot([row[0] for row in curves]) == curves
         engine['_unchanged'](source['guid'])
 

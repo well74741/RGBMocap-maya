@@ -31,6 +31,7 @@ _JOINT_SCALE_LINKS = set([('inverseScale', 'scale')] +
                          [('inverseScale' + axis, 'scale' + axis) for axis in _XYZ])
 _CLOCK = ':time1.outTime'
 _SG = ':initialShadingGroup'
+HEAD_SCALE = 1.30  # Match Kimodo's preview; geometry only, not the skeleton.
 
 try:
     _STRINGS = (basestring,)
@@ -130,6 +131,36 @@ def _driver_plan(source, engine):
             drivers[attr] = (True, upstream.absoluteName(), 'output')
         result.append((path, kind, compounds, scalars, drivers))
     return result
+
+
+class SourcePose(object):
+    """Sample raw FBX at the mapped source frame, even without a viewport proxy."""
+
+    def __init__(self, source, engine):
+        self.unit = om.MTime.uiUnit()
+        self.up = source['up']
+        self.front = source['heading'].inverse()
+        self.canonical = engine['_helper']('rig_schema')['y_up_points']
+        self.points = {}
+        engine['_unchanged'](source['guid'])
+        for name, path in source['nodes'].items():
+            dag = engine['_dag'](path)
+            node = dag.node()
+            matrix = om.MFnDependencyNode(node).findPlug('worldMatrix', False).elementByLogicalIndex(dag.instanceNumber())
+            self.points[name] = (om.MObjectHandle(node), matrix)
+
+    def pose(self, frame):
+        if self.unit != om.MTime.uiUnit() or self.up != cmds.upAxis(q=True, axis=True):
+            raise ValueError(u'场景帧率或向上轴已变化。请重新导入源动作。')
+        context = om.MDGContext(om.MTime(float(frame), self.unit))
+        points = {}
+        for name, (handle, plug) in self.points.items():
+            if not handle.isValid() or not handle.isAlive():
+                raise ValueError(u'源骨架已移除，请重新导入动作。')
+            matrix = om.MFnMatrixData(plug.asMObject(context)).matrix()
+            points[name] = om.MVector(matrix[12], matrix[13], matrix[14]) * self.front
+        # The heading matrix always places the scene's up axis in Y.
+        return self.canonical(points)
 
 
 class NativePreview(object):
@@ -391,8 +422,9 @@ def _body(source):
          ((0, .082, .049), (.48, .110, .063), (.76, .120, .054), (1, .098, .040)))
     tube('Neck', 'Neck2' if 'Neck2' in p else 'Chest', neck - up * (.012 * h), head + up * (.012 * h),
          ((0, .031, .031), (1, .026, .026)), dark)
-    tube('Head', 'Head', head - up * (.014 * h), head + up * (.096 * h),
-         ((0, .026, .030), (.20, .039, .042), (.56, .047, .047), (.83, .040, .041), (1, .027, .028)))
+    head_rings = ((0, .026, .030), (.20, .039, .042), (.56, .047, .047), (.83, .040, .041), (1, .027, .028))
+    tube('Head', 'Head', head - up * (.014 * h * HEAD_SCALE), head + up * (.096 * h * HEAD_SCALE),
+         tuple((t, width * HEAD_SCALE, depth * HEAD_SCALE) for t, width, depth in head_rings))
 
     for side in sides:
         arm, elbow, wrist, hip, knee, ankle = [p[side + n] for n in ('Arm', 'ForeArm', 'Hand', 'Leg', 'Shin', 'Foot')]

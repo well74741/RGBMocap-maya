@@ -4,6 +4,7 @@ from __future__ import division, unicode_literals
 
 import math
 import os
+import threading
 from functools import partial
 
 from maya import cmds, OpenMayaUI
@@ -133,6 +134,15 @@ class ConnectPanel(QtWidgets.QWidget):
         self.preview_synced = False
         self.bounds = self.trim = None
         self.time_callback = None
+        self.source_label = None
+        self.library_root = None
+        self.library_save_result = None
+        self.pose_sampler = None
+        self.pending_pose_frame = None
+        self.pose_timer = QtCore.QTimer(self)
+        self.pose_timer.setSingleShot(True)
+        self.pose_timer.setInterval(30)
+        self.pose_timer.timeout.connect(self.draw_panel_pose)
         self.profiles = getattr(cmds, '_rgbmocap_target_profiles', None)
         if self.profiles is None:
             self.profiles = {}
@@ -140,11 +150,13 @@ class ConnectPanel(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.poll)
-        self._build(api['_load_sibling']('clip_range')['ClipRangeBar'])
+        load = api['_load_sibling']
+        self.preview_api = load('native_preview')
+        self._build(load('clip_range')['ClipRangeBar'], load('rig_preview')['RigPreview'])
         self.refresh_targets()
         self.update_duration()
 
-    def _build(self, clip_class):
+    def _build(self, clip_class, preview_class):
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(7)
@@ -178,6 +190,12 @@ class ConnectPanel(QtWidgets.QWidget):
         box.addWidget(self.receive_button)
         self.loaded_source = _label('尚未导入源动作。', True)
         box.addWidget(self.loaded_source)
+        library = QtWidgets.QHBoxLayout()
+        self.library_button = _button('动作库…', self.open_library)
+        self.save_motion_button = _button('收藏当前动作…', self.save_motion)
+        library.addWidget(self.library_button, 1)
+        library.addWidget(self.save_motion_button, 1)
+        box.addLayout(library)
         self.inbox.hide()
         content.addWidget(card)
 
@@ -197,6 +215,7 @@ class ConnectPanel(QtWidgets.QWidget):
         self.preview_timestamp = _label('简模在 Maya 视口中预览，裁剪轨与 Maya 时间轴同步。', True)
         box.addWidget(self.preview_timestamp)
         self.clip = clip_class()
+        self.clip.setSnapToFrames(True)
         self.clip.rangeEdited.connect(self.edit_trim)
         self.clip.seekRequested.connect(self.seek)
         box.addWidget(self.clip)
@@ -227,13 +246,31 @@ class ConnectPanel(QtWidgets.QWidget):
         row.addWidget(reset)
         row.addWidget(self.play_button)
         row.addWidget(self.full_time_button)
-        row.addWidget(self.focus_button)
         row.addStretch()
         box.insertLayout(box.indexOf(self.clip) + 1, row)
         self.range_label = _label('导入动作后即可拖动首尾。')
         self.range_label.setObjectName('connectRange')
         box.addWidget(self.range_label)
         content.addWidget(card)
+
+        row = QtWidgets.QHBoxLayout()
+        self.panel_preview_toggle = QtWidgets.QToolButton()
+        self.panel_preview_toggle.setCheckable(True)
+        self.panel_preview_toggle.setText('面板预览')
+        self.panel_preview_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.panel_preview_toggle.setArrowType(QtCore.Qt.RightArrow)
+        self.panel_preview_toggle.toggled.connect(self.toggle_panel_preview)
+        self.viewport_toggle = _button('生成视口预览', self.toggle_viewport_preview)
+        row.addWidget(self.panel_preview_toggle, 1)
+        row.addWidget(self.focus_button)
+        row.addWidget(self.viewport_toggle)
+        box.insertLayout(box.indexOf(self.clip), row)
+        self.panel_preview = preview_class(card, accent='#75e5cb', head_scale=self.preview_api['HEAD_SCALE'])
+        self.panel_preview.setAccessibleName('源动作 · 面板预览')
+        self.panel_preview.setMinimumHeight(170)
+        self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
+        self.panel_preview.hide()
+        box.insertWidget(box.indexOf(self.clip), self.panel_preview)
 
         advanced = QtWidgets.QToolButton()
         advanced.setText('高级选项：本地 FBX、校准、工具架')
@@ -349,6 +386,7 @@ class ConnectPanel(QtWidgets.QWidget):
     def poll(self):
         if not self.alive or self.busy:
             return
+        self.finish_library_save()
         self.update_destination()
         self.refresh_play_button()
         if self.receiver is None:
@@ -517,7 +555,60 @@ class ConnectPanel(QtWidgets.QWidget):
             return
         self.import_motion(self.fbx_path.text(), self.reference.isChecked())
 
-    def import_motion(self, path, known_reference, label=None):
+    def open_library(self):
+        if self.busy:
+            return
+        try:
+            load = self.api['_load_sibling']
+            library = load('motion_library')
+            row = load('motion_library_ui')['choose_entry'](self, library, root=self.library_root)
+            if row:
+                self.import_motion(row['fbx_path'], True, row['label'], row.get('trim_seconds'))
+        except Exception as exc:
+            self.output('无法打开动作库：' + self.text(exc))
+
+    def save_motion(self):
+        if self.busy or self.trim is None or self.library_save_result is not None:
+            return
+        label, accepted = QtWidgets.QInputDialog.getText(self, '收藏当前动作', '动作名称',
+                                                        QtWidgets.QLineEdit.Normal, self.source_label or '')
+        if accepted:
+            self.save_motion_as(label)
+
+    def save_motion_as(self, label):
+        if self.busy or self.trim is None or self.library_save_result is not None:
+            return
+        try:
+            save = self.api['_load_sibling']('motion_library')['save']
+            path, root = self.report['path'], self.library_root
+            seconds = tuple(frame / self.source['fps'] for frame in self.trim)
+            result = []
+
+            def copy():
+                # Worker only copies files. Never call Maya or Qt from this thread.
+                try:
+                    result.append((True, save(path, label, seconds, root=root)))
+                except Exception as exc:
+                    result.append((False, exc))
+
+            worker = threading.Thread(target=copy, name='RGBMoCapLibrarySave')
+            worker.daemon = True
+            worker.start()
+            self.library_save_result = result
+            self.output('正在收藏本机 FBX 和当前裁剪范围…')
+            self.refresh_buttons()
+        except Exception as exc:
+            self.output('收藏失败：' + self.text(exc))
+
+    def finish_library_save(self):
+        if not self.library_save_result:
+            return
+        ok, data = self.library_save_result[0]
+        self.library_save_result = None
+        self.output('已收藏：' + data['label'] if ok else '收藏失败：' + self.text(data))
+        self.refresh_buttons()
+
+    def import_motion(self, path, known_reference, label=None, trim_seconds=None):
         imported = False
         self.busy = True
         self.refresh_buttons()
@@ -530,12 +621,13 @@ class ConnectPanel(QtWidgets.QWidget):
             _put(self.start, self.start.setValue, _nearest_frame(cmds.currentTime(q=True)))
             self.report = self.api['import_fbx'](path, hide_source=True)
             imported = True
-            self.loaded_source.setText('已导入：' + self.text(label or os.path.basename(self.report['path'])))
+            self.source_label = self.text(label or os.path.splitext(os.path.basename(self.report['path']))[0])
+            self.loaded_source.setText('已导入：' + self.source_label)
             self.loaded_source.setToolTip(self.report['path'])
             self.empty_inbox.hide()
             self.output(self.api['_source_text'](self.report), '已导入源 FBX，尚未写入角色。')
             if known_reference:
-                self.analyze_source()
+                self.analyze_source(trim_seconds=trim_seconds)
         except Exception as exc:
             self.output('导入失败：' + self.text(exc))
         finally:
@@ -569,20 +661,75 @@ class ConnectPanel(QtWidgets.QWidget):
             self.native_preview = None
         self.preview_synced = False
 
+    def create_viewport_preview(self):
+        if self.source is None or self.native_preview is not None:
+            return False
+        try:
+            self.native_preview = self.preview_api['NativePreview'](self.source, self.engine)
+            return self.align_preview()
+        except Exception as exc:
+            self.output('视口简模创建失败：' + self.text(exc))
+            return False
+
+    def toggle_viewport_preview(self):
+        if self.busy or self.trim is None:
+            return
+        if self.native_preview is not None:
+            try:
+                self.close_preview()
+                self.output('已移除视口简模；源动作和裁剪范围已保留。')
+            except Exception as exc:
+                self.output('未移除预览：' + self.text(exc))
+        elif self.create_viewport_preview():
+            self.output('已生成视口简模，与 Maya 时间轴对齐。')
+        self.refresh_buttons()
+
+    def toggle_panel_preview(self, expanded):
+        self.panel_preview_toggle.setArrowType(QtCore.Qt.DownArrow if expanded else QtCore.Qt.RightArrow)
+        self.panel_preview.setVisible(expanded)
+        if expanded:
+            self.update_playhead()
+        else:
+            self.pose_timer.stop()
+
+    def draw_panel_pose(self):
+        if not self.alive or self.busy or not self.panel_preview.isVisible():
+            return
+        frame = self.pending_pose_frame
+        if self.source is None or frame is None:
+            self.panel_preview.setPose({})
+            self.panel_preview.setEmptyText('请定位到源动作范围内')
+            return
+        try:
+            if self.pose_sampler is None:
+                self.pose_sampler = self.preview_api['SourcePose'](self.source, self.engine)
+            self.panel_preview.setPose(self.pose_sampler.pose(frame))
+            self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
+        except Exception as exc:
+            self.panel_preview.setPose({})
+            self.panel_preview.setEmptyText('无法预览源动作')
+            self.panel_preview.setToolTip(self.text(exc))
+
     def clear_trim(self):
         self.bounds = self.trim = None
-        self.preview_timestamp.setText('简模在 Maya 视口中预览，裁剪轨与 Maya 时间轴同步。')
+        self.pose_timer.stop()
+        self.pose_sampler = None
+        self.pending_pose_frame = None
+        self.panel_preview.setPose({})
+        self.panel_preview.setEmptyText('请先导入源动作')
+        self.preview_timestamp.setText('裁剪轨和面板预览与 Maya 时间轴同步。')
         self.clip.clear()
         for field in (self.first, self.last):
             blocked = field.blockSignals(True)
             field.setRange(0, 0)
             field.blockSignals(blocked)
         if self.report is None:
+            self.source_label = None
             self.loaded_source.setText('尚未导入源动作。')
             self.loaded_source.setToolTip('')
         self.update_duration()
 
-    def analyze_source(self, *_args):
+    def analyze_source(self, _checked=None, trim_seconds=None):
         try:
             self.close_preview()
         except Exception as exc:
@@ -590,8 +737,8 @@ class ConnectPanel(QtWidgets.QWidget):
             self.output('不能移除旧简模：' + self.text(exc))
             return
         self.source = None
+        self.clear_trim()
         if self.report is None or not self.reference.isChecked():
-            self.clear_trim()
             return
         try:
             source = self.engine['rgbmocap_source_pose'](self.report)
@@ -607,21 +754,18 @@ class ConnectPanel(QtWidgets.QWidget):
                 blocked = field.blockSignals(True)
                 field.setRange(first, last)
                 field.blockSignals(blocked)
-            self.set_trim(first, last)
-            self.output(self.api['_source_text'](self.report), '源动作已就绪，尚未写入角色。')
+            chosen = (first, last) if trim_seconds is None else tuple(value * source['fps'] for value in trim_seconds)
+            self.set_trim(*chosen)
+            self.output(self.api['_source_text'](self.report),
+                        '已恢复收藏裁剪范围，尚未写入角色。' if trim_seconds is not None else '源动作已就绪，尚未写入角色。')
         except Exception as exc:
             self.source = None
             self.clear_trim()
             self.output('参考帧检查失败：' + self.text(exc))
             return
-        try:
-            make_preview = self.api['_load_sibling']('native_preview')['NativePreview']
-            self.native_preview = make_preview(source, self.engine)
-            if self.align_preview():
-                # Normally already at the captured frame; snap any subframe now.
-                self.set_maya_time(self.start.value())
-        except Exception as exc:
-            self.output('视口简模创建失败：' + self.text(exc))
+        self.create_viewport_preview()
+        # Normally already at the captured frame; snap any subframe now.
+        self.set_maya_time(self.start.value())
         self.update_playhead()
         self.refresh_buttons()
 
@@ -707,12 +851,18 @@ class ConnectPanel(QtWidgets.QWidget):
         current = cmds.currentTime(q=True) if current is None else current
         src = current - self.offset()
         self.clip.setPlayhead(src)
-        if self.bounds[0] <= src <= self.bounds[1]:
+        inside = self.bounds[0] <= src <= self.bounds[1]
+        if inside:
             caption = 'Maya {0:g} 帧  ↔  源 {1:g} 帧'.format(current, src)
         else:
             caption = 'Maya {0:g} 帧  ·  源动作范围外'.format(current)
         if self.preview_timestamp.text() != caption:
             self.preview_timestamp.setText(caption)
+        if self.panel_preview.isVisible():
+            self.pending_pose_frame = src if inside else None
+            # Coalesce playback/drag events and sample outside the Maya DG callback.
+            if not self.pose_timer.isActive():
+                self.pose_timer.start()
 
     def set_maya_time(self, frame):
         if cmds.currentTime(q=True) != frame:
@@ -784,10 +934,16 @@ class ConnectPanel(QtWidgets.QWidget):
     def refresh_buttons(self, *_args):
         self.receive_button.setEnabled(not self.busy and self.inbox.currentItem() is not None)
         self.local_button.setEnabled(not self.busy and bool(self.fbx_path.text().strip()))
-        ready = self.source is not None and not self.busy
+        self.library_button.setEnabled(not self.busy)
+        ready = self.trim is not None and not self.busy
         synced = ready and self.preview_synced
-        self.play_button.setEnabled(synced)
+        self.save_motion_button.setEnabled(ready and self.library_save_result is None)
+        self.save_motion_button.setText('正在收藏…' if self.library_save_result is not None else '收藏当前动作…')
+        self.play_button.setEnabled(ready and (self.native_preview is None or synced))
         self.focus_button.setEnabled(synced)
+        self.viewport_toggle.setEnabled(ready)
+        self.viewport_toggle.setText('生成视口预览' if self.native_preview is None else '移除预览')
+        self.panel_preview_toggle.setEnabled(ready)
         self.full_time_button.setEnabled(ready)
         for widget in self.range_actions:
             widget.setEnabled(ready)
@@ -853,6 +1009,7 @@ class ConnectPanel(QtWidgets.QWidget):
             return
         self.alive = False
         self.timer.stop()
+        self.pose_timer.stop()
         if self.time_callback is not None:
             om.MMessage.removeCallback(self.time_callback)
             self.time_callback = None
@@ -885,7 +1042,7 @@ def open_panel(api):
     cmds._rgbmocap_qt_panel = panel
     try:
         screen = panel.screen() if hasattr(panel, 'screen') else None
-        height = min(700, screen.availableGeometry().height() - 80) if screen else 700
+        height = min(760, screen.availableGeometry().height() - 80) if screen else 760
         panel.resize(450, height)
         panel.show()
         panel.start_receiving()

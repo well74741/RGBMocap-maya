@@ -13,7 +13,8 @@ _Qt = QtCore.Qt
 _Point = QtCore.QPointF
 _Rect = QtCore.QRectF
 _Color = QtGui.QColor
-_HINT = u'拖动左右手柄裁剪（包含首尾帧），点击轨道可定位。也可用起始帧和结束帧输入框精确设置。'
+_HINT = (u'拖动左右手柄裁剪（包含首尾帧），拖动蓝色区域整体移动范围。'
+         u'点击轨道或拖动播放头可定位，也可用起始帧和结束帧输入框精确设置。')
 
 
 def _frame(value):
@@ -33,11 +34,22 @@ def _frame_text(value):
     return u'0' if text == u'-0' else text
 
 
-class ClipRangeBar(QtWidgets.QWidget):
-    """Inclusive, fractional trim endpoints; no scene or playback side effects.
+class _Gesture(object):
+    def __init__(self, target, start, selection, track):
+        self.target = target
+        self.start = start
+        self.selection = selection
+        self.track = track
+        self.dragged = False
+        self.last_seek = None
 
-    Only grip drags emit rangeEdited; only track clicks emit seekRequested.
-    The host can echo updates from the numeric fields through setSelection.
+
+class ClipRangeBar(QtWidgets.QWidget):
+    """Inclusive trim endpoints; no scene or playback side effects.
+
+    Grip drags emit rangeEdited as the trim changes; body drags commit on release.
+    Track clicks and playhead drags emit seekRequested without editing the trim.
+    The host can echo updates through the silent setSelection and setPlayhead.
     """
 
     rangeEdited = QtCore.Signal(float, float)
@@ -49,13 +61,16 @@ class ClipRangeBar(QtWidgets.QWidget):
     _GRIP_HEIGHT = 30.0
     _TRACK_HEIGHT = 18.0
     _BAND_HEIGHT = 42.0
+    _PLAYHEAD_HEIGHT = 36.0
     _LEFT, _RIGHT, _BODY = 'left', 'right', 'body'
+    _TRACK, _PLAYHEAD = 'track', 'playhead'
 
     def __init__(self, parent=None):
         super(ClipRangeBar, self).__init__(parent)
         self._bounds = None
         self._selection = None
         self._playhead = None
+        self._snap_to_frames = False
         self._gesture = None
         self._hover = None
         self.setMouseTracking(True)
@@ -68,12 +83,12 @@ class ClipRangeBar(QtWidgets.QWidget):
         bounds = tuple(sorted((_frame(first), _frame(last))))
         if bounds == self._bounds:
             return
+        self._cancel_interaction()
         if self._selection is None or self._selection == self._bounds:
             self._selection = bounds
         else:
             self._selection = tuple(_clamp(value, *bounds) for value in self._selection)
         self._bounds = bounds
-        self._cancel_interaction()
         self._update_description()
         self.update()
 
@@ -81,7 +96,20 @@ class ClipRangeBar(QtWidgets.QWidget):
         """Set the inclusive trim silently, clamping to the loaded motion span."""
         if self._bounds is not None:
             selection = tuple(sorted((_frame(first), _frame(last))))
+            if self._gesture is not None and self._gesture.target == self._BODY:
+                self._cancel_interaction()
             self._set_selection(tuple(_clamp(value, *self._bounds) for value in selection))
+
+    def setSnapToFrames(self, enabled):
+        """Snap mouse edits/seeks to whole frames; leave setter values untouched.
+
+        Supply whole-frame trim endpoints for a body move to snap both ends
+        while preserving the width.
+        """
+        enabled = bool(enabled)
+        if enabled != self._snap_to_frames:
+            self._cancel_interaction()
+            self._snap_to_frames = enabled
 
     def setPlayhead(self, value):
         """Show the current frame; None or a frame outside the span hides it."""
@@ -90,8 +118,8 @@ class ClipRangeBar(QtWidgets.QWidget):
 
     def clear(self):
         """Return to the noninteractive empty state without emitting signals."""
-        self._bounds = self._selection = self._playhead = None
         self._cancel_interaction()
+        self._bounds = self._selection = self._playhead = None
         self._update_description()
         self.update()
 
@@ -150,34 +178,58 @@ class ClipRangeBar(QtWidgets.QWidget):
         return _Rect(x, track.center().y() - self._GRIP_HEIGHT / 2.0,
                      self._GRIP_WIDTH, self._GRIP_HEIGHT)
 
+    def _playhead_x(self, track):
+        if self._playhead is not None and self._bounds[0] <= self._playhead <= self._bounds[1]:
+            return self._frame_x(self._playhead, track)
+        return None
+
     def _hit(self, pos):
         if self._bounds is None or not self.isEnabled():
             return None
         track = self._track_rect()
-        if abs(pos.y() - track.center().y()) <= self._BAND_HEIGHT / 2.0:
-            # Enlarge targets away from the selection, without overlapping them.
-            if self._grip_rect(self._LEFT, track).adjusted(-4, -6, self._GRIP_GAP, 6).contains(pos):
+        dy = abs(pos.y() - track.center().y())
+        if dy <= self._BAND_HEIGHT / 2.0:
+            left = self._grip_rect(self._LEFT, track)
+            right = self._grip_rect(self._RIGHT, track)
+            if left.contains(pos):
                 return self._LEFT
-            if self._grip_rect(self._RIGHT, track).adjusted(-self._GRIP_GAP, -6, 4, 6).contains(pos):
+            if right.contains(pos):
+                return self._RIGHT
+            head = self._playhead_x(track)
+            if head is not None and dy <= self._PLAYHEAD_HEIGHT / 2.0 and abs(pos.x() - head) <= 5.0:
+                return self._PLAYHEAD
+            # Expand the handle targets without stealing visible playhead clicks.
+            if left.adjusted(-4, -6, self._GRIP_GAP, 6).contains(pos):
+                return self._LEFT
+            if right.adjusted(-self._GRIP_GAP, -6, 4, 6).contains(pos):
                 return self._RIGHT
         if track.adjusted(0, -6, 0, 6).contains(pos):
-            return self._BODY
+            first, last = [self._frame_x(value, track) for value in self._selection]
+            if first <= pos.x() <= last:
+                return self._BODY
+            return self._TRACK
         return None
 
-    def _set_hover(self, target):
-        if target == self._hover:
+    def _set_hover(self, target, force=False):
+        if not force and target == self._hover:
             return
         self._hover = target
-        if target in (self._LEFT, self._RIGHT):
+        if target in (self._LEFT, self._RIGHT, self._PLAYHEAD):
             self.setCursor(_Qt.SizeHorCursor)
         elif target == self._BODY:
+            dragging = self._gesture is not None and self._gesture.dragged
+            self.setCursor(_Qt.ClosedHandCursor if dragging else _Qt.OpenHandCursor)
+        elif target == self._TRACK:
             self.setCursor(_Qt.PointingHandCursor)
         else:
             self.unsetCursor()
         self.update()
 
     def _cancel_interaction(self):
+        gesture = self._gesture
         self._gesture = None
+        if gesture is not None and gesture.target == self._BODY and gesture.dragged:
+            self._set_selection(gesture.selection)
         self._set_hover(None)
 
     def changeEvent(self, event):
@@ -205,22 +257,62 @@ class ClipRangeBar(QtWidgets.QWidget):
         if event.button() != _Qt.LeftButton or target is None:
             event.ignore()
             return
-        index = 0 if target == self._LEFT else 1
-        self._gesture = (target, pos, self._selection[index], self._track_rect())
+        self._gesture = _Gesture(target, pos, self._selection, self._track_rect())
         self._set_hover(target)
         self.update()
         event.accept()
 
-    def _update_drag(self, gesture, pos):
-        target, start, anchor, track = gesture
-        # Measure from the press, not the handle edge: grabbing inside a wide
-        # grip must not shift the endpoint until the pointer actually moves.
-        dx = pos.x() - start.x()
-        value = anchor if not dx else self._x_frame(self._frame_x(anchor, track) + dx, track)
+    def _user_frame(self, value, first, last):
+        if self._snap_to_frames:
+            first, last = math.ceil(first), math.floor(last)
+            if first > last:
+                return None  # No whole frame in the allowed span.
+            value = math.floor(value + 0.5)
+        return _clamp(value, first, last)
+
+    def _update_grip(self, gesture, pos):
+        left = gesture.target == self._LEFT
+        anchor = gesture.selection[0 if left else 1]
+        track = gesture.track
+        # Use distance from the press so grabbing a wide grip does not jump.
+        dx = pos.x() - gesture.start.x()
+        if not dx and not gesture.dragged:
+            return
+        gesture.dragged = True
         first, last = self._selection
-        selection = (min(value, last), last) if target == self._LEFT else (first, max(value, first))
+        value = anchor if not dx else self._x_frame(self._frame_x(anchor, track) + dx, track)
+        low, high = (self._bounds[0], last) if left else (first, self._bounds[1])
+        value = self._user_frame(value, low, high)
+        if value is None:
+            return
+        selection = (value, last) if left else (first, value)
         if self._set_selection(selection):
             self.rangeEdited.emit(*selection)
+
+    def _update_body(self, gesture, pos):
+        if not gesture.dragged:
+            if self._within_click(gesture.start, pos):
+                return
+            gesture.dragged = True
+            if self._gesture is gesture:
+                self._set_hover(self._BODY, force=True)
+        first, last = gesture.selection
+        dx = pos.x() - gesture.start.x()
+        if not dx:
+            self._set_selection(gesture.selection)
+            return
+        low, high = self._bounds
+        width = last - first
+        value = first + dx / gesture.track.width() * (high - low)
+        start = self._user_frame(value, low, max(low, high - width))
+        if start is not None:
+            self._set_selection((start, min(high, start + width)))
+
+    def _seek(self, gesture, pos):
+        value = self._user_frame(self._x_frame(pos.x(), gesture.track), *self._bounds)
+        if value is not None and value != gesture.last_seek:
+            gesture.last_seek = value
+            self.seekRequested.emit(value)
 
     def _within_click(self, start, pos):
         delta = pos - start
@@ -231,12 +323,15 @@ class ClipRangeBar(QtWidgets.QWidget):
         gesture = self._gesture
         if gesture is None:
             self._set_hover(self._hit(pos))
-        elif gesture[0] == self._BODY:
-            if not self._within_click(gesture[1], pos):
-                self._gesture = None
-            self._set_hover(self._hit(pos))
+        elif gesture.target == self._BODY:
+            self._update_body(gesture, pos)
+        elif gesture.target == self._PLAYHEAD:
+            self._seek(gesture, pos)
+        elif gesture.target == self._TRACK:
+            if not self._within_click(gesture.start, pos):
+                gesture.dragged = True
         else:
-            self._update_drag(gesture, pos)
+            self._update_grip(gesture, pos)
         event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -246,13 +341,18 @@ class ClipRangeBar(QtWidgets.QWidget):
             return
         self._gesture = None
         pos = self._position(event)
-        if gesture[0] == self._BODY:
-            if self._hit(pos) == self._BODY and self._within_click(gesture[1], pos):
-                self.seekRequested.emit(self._x_frame(pos.x(), self._track_rect()))
-        else:
-            self._update_drag(gesture, pos)
-        self._set_hover(self._hit(pos))
-        self.update()
+        if gesture.target == self._BODY:
+            self._update_body(gesture, pos)
+            if gesture.dragged and gesture.selection != self._selection:
+                self.rangeEdited.emit(*self._selection)
+        elif gesture.target in (self._LEFT, self._RIGHT):
+            self._update_grip(gesture, pos)
+        if gesture.target == self._PLAYHEAD or (
+                gesture.target in (self._BODY, self._TRACK) and not gesture.dragged
+                and self._within_click(gesture.start, pos)
+                and self._hit(pos) in (self._BODY, self._TRACK, self._PLAYHEAD)):
+            self._seek(gesture, pos)
+        self._set_hover(self._hit(pos), force=True)
         event.accept()
 
     @staticmethod
@@ -273,24 +373,26 @@ class ClipRangeBar(QtWidgets.QWidget):
                 left, right = track.left(), track.right()
             painter.save()
             painter.setClipPath(rail)
-            blue = _Color('#2789FA' if live else '#345A86')
+            moving = self._gesture is not None and self._gesture.target == self._BODY and self._gesture.dragged
+            blue = _Color(('#56A5FF' if moving else '#2789FA') if live else '#345A86')
             # A point trim still has a visible marker; this does not widen its values.
             painter.fillRect(_Rect(left, track.top(), max(2.0, right - left), track.height()), blue)
             if left == right == track.right():
                 painter.fillRect(_Rect(right - 2, track.top(), 2, track.height()), blue)
             painter.restore()
-        line = '#789CC4' if live and self._hover == self._BODY else '#424C5D'
+        line = '#789CC4' if live and self._hover in (self._BODY, self._TRACK) else '#424C5D'
         painter.strokePath(rail, QtGui.QPen(_Color(line if has_clip else '#323B4A')))
         if not has_clip:
             return
         for side in (self._LEFT, self._RIGHT):
             self._paint_grip(painter, side, track, live)
-        if self._playhead is not None and self._bounds[0] <= self._playhead <= self._bounds[1]:
-            self._paint_playhead(painter, self._frame_x(self._playhead, track), track.center().y(), live)
+        head = self._playhead_x(track)
+        if head is not None:
+            self._paint_playhead(painter, head, track.center().y(), live)
 
     def _paint_grip(self, painter, side, track, live):
         rect = self._grip_rect(side, track)
-        active = self._gesture is not None and self._gesture[0] == side
+        active = self._gesture is not None and self._gesture.target == side
         hover = self._hover == side
         if not live:
             fill, border, glyph = '#344B65', '#596E86', '#A6B4C7'
@@ -307,8 +409,9 @@ class ClipRangeBar(QtWidgets.QWidget):
                                                _Point(x - 2 * direction, y + 4)]))
 
     def _paint_playhead(self, painter, x, y, live):
-        top, bottom = y - self._GRIP_HEIGHT / 2.0 - 3, y + self._GRIP_HEIGHT / 2.0 + 3
-        color = _Color('#FFF0BF' if live else '#C8C0A7')
+        top, bottom = y - self._PLAYHEAD_HEIGHT / 2.0, y + self._PLAYHEAD_HEIGHT / 2.0
+        hover = self._hover == self._PLAYHEAD
+        color = _Color(('#FFFFFF' if hover else '#FFF0BF') if live else '#C8C0A7')
         painter.setPen(QtGui.QPen(_Color('#10141B'), 3.5))
         painter.drawLine(_Point(x, top), _Point(x, bottom))
         painter.setPen(QtGui.QPen(color, 1.5))
@@ -347,7 +450,7 @@ class ClipRangeBar(QtWidgets.QWidget):
         half = max(0, int(footer.width() / 2.0 - 4))
         painter.drawText(footer, _Qt.AlignLeft | _Qt.AlignVCenter, metrics.elidedText(first, _Qt.ElideMiddle, half))
         painter.drawText(footer, _Qt.AlignRight | _Qt.AlignVCenter, metrics.elidedText(last, _Qt.ElideMiddle, half))
-        hint = u'拖动手柄 · 点击定位'
+        hint = u'手柄裁剪 · 拖动蓝色范围 · 点击定位'
         if live and footer.width() > 2 * max(left_width, right_width) + metrics.boundingRect(hint).width() + 16:
             painter.setPen(_Color('#A2AEC2'))
             painter.drawText(footer, _Qt.AlignCenter, hint)

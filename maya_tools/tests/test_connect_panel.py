@@ -2,6 +2,8 @@
 """Call run() in a separate Maya GUI test instance with a synthetic FBX."""
 from __future__ import print_function, unicode_literals
 import os
+import shutil
+import tempfile
 
 
 def run(project, fbx, screenshot=None):
@@ -39,6 +41,15 @@ def run(project, fbx, screenshot=None):
     previous_options = first['_playback_range']()
     previous_loop = cmds.playbackOptions(q=True, loop=True)
     group = None
+    source_namespaces = []
+    library_root = tempfile.mkdtemp(prefix='rgbmocap-library-gui-')
+    panel.library_root = library_root
+
+    def wait_for_events(ms=75):
+        loop = QtCore.QEventLoop()
+        QtCore.QTimer.singleShot(ms, loop.quit)
+        (getattr(loop, 'exec', None) or loop.exec_)()
+
     try:
         # Move the Maya playhead after opening: import must use the live value.
         cmds.currentTime(101)
@@ -48,6 +59,7 @@ def run(project, fbx, screenshot=None):
         assert panel.report is None  # Arrival is not consent to import or bake.
         panel.receive_button.click()
         assert panel.report and panel.source, panel.details.toPlainText()
+        source_namespaces.append(panel.report['namespace'])
         assert not any(row['id'] == job['id'] for row in queue['pending'](panel.receiver.id))
         source = panel.source
         preview = panel.native_preview
@@ -92,12 +104,74 @@ def run(project, fbx, screenshot=None):
         assert cmds.play(q=True, state=True)
         assert cmds.playbackOptions(q=True, minTime=True) == 101
         assert cmds.playbackOptions(q=True, maxTime=True) == 101 + hi-2 - (lo+1)
-        wait = QtCore.QEventLoop()
-        QtCore.QTimer.singleShot(175, wait.quit)
-        (getattr(wait, 'exec', None) or wait.exec_)()
+        wait_for_events(175)
         panel.pause_maya()
         assert panel.clip._playhead == cmds.currentTime(q=True) - panel.offset()
         assert not cmds.play(q=True, state=True)
+
+        # Expand a single synchronized panel mannequin, with no added scene nodes.
+        panel.panel_preview_toggle.click()
+        panel.seek(panel.trim[0]+1)
+        wait_for_events()
+        faces = panel.panel_preview._faces
+        assert faces and panel.panel_preview._head_scale == 1.30, panel.panel_preview.toolTip()
+        assert set(cmds.ls(uuid=True) or []) == nodes_before
+        trim = panel.trim
+        panel.viewport_toggle.click()
+        assert panel.native_preview is None and not cmds.objExists(group)
+        assert panel.trim == trim and panel.source is source and panel.play_button.isEnabled()
+        cmds.currentTime(104)
+        wait_for_events()
+        assert panel.panel_preview._faces and panel.panel_preview._faces != faces
+        panel.viewport_toggle.click()
+        assert panel.native_preview and panel.preview_synced and panel.trim == trim
+        group = panel.native_preview.group
+
+        # A real local copy goes to an isolated library, and a real chooser reopens it.
+        label = '收藏测试 · 走步'
+        panel.save_motion_as(label)
+        for _ in range(25):
+            if panel.library_save_result:
+                break
+            wait_for_events(60)
+        panel.finish_library_save()
+        rows = first['_load_sibling']('motion_library')['list_entries'](root=library_root)
+        assert len(rows) == 1 and rows[0]['label'] == label, panel.details.toPlainText()
+        assert rows[0]['fbx_path'] != panel.report['path']
+        assert rows[0]['trim_seconds'] == tuple(v / source['fps'] for v in trim)
+
+        picks = []
+        def open_saved_motion():
+            dialog = QtWidgets.QApplication.activeModalWidget()
+            if dialog and dialog.objectName() == 'rgbMocapMotionLibrary':
+                dialog.search.setText('不匹配')
+                no_match = dialog.listing.count() == 0 and not dialog.open_button.isEnabled()
+                dialog.search.setText('走步')
+                picks.append(no_match and dialog.listing.count() == 1)
+                dialog.open_button.click()
+
+        def close_chooser():
+            dialog = QtWidgets.QApplication.activeModalWidget()
+            if dialog and dialog.objectName() == 'rgbMocapMotionLibrary':
+                dialog.reject()
+
+        cmds.currentTime(301)
+        fallback = QtCore.QTimer(panel)
+        fallback.setSingleShot(True)
+        fallback.timeout.connect(close_chooser)
+        fallback.start(1500)
+        QtCore.QTimer.singleShot(70, open_saved_motion)
+        try:
+            panel.library_button.click()
+        finally:
+            fallback.stop()
+        assert picks == [True]
+        source_namespaces.append(panel.report['namespace'])
+        assert panel.report['namespace'] != source_namespaces[0]
+        assert panel.trim == trim and panel.start.value() == 301 and cmds.currentTime(q=True) == 301
+        assert panel.preview_synced and panel.clip._playhead == trim[0]
+        source = panel.source
+        group = panel.native_preview.group
 
         # Create only test-owned controls with neutral offsets. Do not open a rig asset.
         for title, shift in (('ConnectDemoA', 0.), ('ConnectDemoB', 300.)):
@@ -167,14 +241,16 @@ def run(project, fbx, screenshot=None):
         assert keys and (min(keys), max(keys)) == span, panel.details.toPlainText()
         assert span == (cmds.playbackOptions(q=True, minTime=True), cmds.playbackOptions(q=True, maxTime=True))
         if screenshot:
-            panel.resize(460, 800)
+            panel.resize(480, 840)
             panel.seek(panel.trim[0]+1)
-            QtWidgets.QApplication.processEvents()
+            panel.scroll.ensureWidgetVisible(panel.clip, 0, 0)
+            wait_for_events()
             assert panel.grab().save(screenshot)
-        print('PASS: floating window, native playback, whole-frame bidirectional trim, matching key span and safe confirmation')
+        print('PASS: synchronized panel and native preview, reversible preview removal, local library reopening, and matching bake span')
     finally:
         panel.confirm_write = confirm
-        raw = panel.report['namespace'] if panel.report else None
+        if panel.report and panel.report['namespace'] not in source_namespaces:
+            source_namespaces.append(panel.report['namespace'])
         panel.pause_maya()
         rid = panel.receiver.id
         panel.close()
@@ -184,8 +260,10 @@ def run(project, fbx, screenshot=None):
         for node in test_nodes:
             if cmds.objExists(node):
                 cmds.delete(node)
-        if raw:
-            cmds.namespace(removeNamespace=':' + raw, deleteNamespaceContent=True)
+        for raw in source_namespaces:
+            if cmds.namespace(exists=':' + raw):
+                cmds.namespace(removeNamespace=':' + raw, deleteNamespaceContent=True)
+        shutil.rmtree(library_root)
         cmds.playbackOptions(**previous_options)
         cmds.playbackOptions(loop=previous_loop)
         cmds.currentTime(previous_time)
