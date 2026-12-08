@@ -55,7 +55,7 @@ def transient(exc):
 
 
 def download(cache, name, spec, *, filename=None, allowed_hosts=None, max_seconds=None,
-             open_url=None, clock=time.monotonic, sleep=time.sleep, cancel=None):
+             open_url=None, clock=time.monotonic, sleep=time.sleep, cancel=None, offline=False):
     filename = name + '.zip' if filename is None else filename
     for value in (name, filename):
         if Path(value).name != value or value in ('', '.', '..') or ':' in value or '\\' in value:
@@ -65,14 +65,15 @@ def download(cache, name, spec, *, filename=None, allowed_hosts=None, max_second
     size, expected = spec['bytes'], spec['sha256']
     if not isinstance(size, int) or size <= 0 or not re.fullmatch(r'[0-9a-f]{64}', expected):
         raise ValueError('Invalid support download pin')
-    cache = Path(cache)
-    cache.mkdir(parents=True, exist_ok=True)
-    path = cache / filename
+    path = Path(cache) / filename
+    if valid(path, spec):
+        return path
+    if offline:
+        raise RuntimeError('Offline setup: missing or invalid pinned archive: ' + str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + '.partial')
     metadata = partial.with_name(partial.name + '.json')
     pin = dict(url=url, bytes=size, sha256=expected)
-    if valid(path, spec):
-        return path
 
     def reset():
         partial.unlink(missing_ok=True)

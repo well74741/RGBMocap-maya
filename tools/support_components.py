@@ -13,9 +13,9 @@ def digest(path):
 def valid(path,spec):
     return path.is_file() and path.stat().st_size==spec['bytes'] and digest(path)==spec['sha256']
 
-def download(cache,name,spec):
+def download(cache,name,spec,*,offline=False):
     from tools.pinned_download import download as fetch
-    return fetch(cache,name,spec)
+    return fetch(cache,name,spec,offline=offline)
 
 def safe_members(archive,root):
     total=0
@@ -41,12 +41,11 @@ def extract(archive_path,root,destination,select):
             count+=1
     if not count:raise ValueError('Support archive contained no expected files')
 
-def stage(destination,cache,lock):
-    cache.mkdir(parents=True,exist_ok=True)
+def stage(destination,cache,lock,*,offline=False):
     native=ROOT/lock['correction']['path']
-    if not valid(native,lock['correction']):raise ValueError('Prebuilt motion correction module is missing or has the wrong hash')
-    blender=download(cache,'blender-4.5.0',lock['blender'])
-    ffmpeg=download(cache,'ffmpeg-7.1.1',lock['ffmpeg'])
+    if not valid(native,lock['correction']):raise ValueError('Prebuilt motion correction module is missing or has the wrong hash: '+str(native))
+    blender=download(cache,'blender-4.5.0',lock['blender'],offline=offline)
+    ffmpeg=download(cache,'ffmpeg-7.1.1',lock['ffmpeg'],offline=offline)
     out=destination/'runtime_character'; extract(blender,lock['blender']['archive_root'],out,lambda parts:bool(parts))
     if not (out/'blender.exe').is_file():raise ValueError('Blender executable missing in archive')
     ffroot=destination/'ffmpeg-stage'; extract(ffmpeg,lock['ffmpeg']['archive_root'],ffroot,lambda p:bool(p) and (p[-1] in ('ffmpeg.exe','ffprobe.exe') or p[-1].lower() in ('license','license.txt','copying','readme.txt')))

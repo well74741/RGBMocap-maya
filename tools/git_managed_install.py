@@ -1,6 +1,6 @@
 """Git installer: independent support repair and transaction-safe base promotion."""
 from pathlib import Path
-import argparse,hashlib,importlib.util,json,os,shutil,stat,sys,urllib.request,uuid,zipfile
+import argparse,importlib.util,json,os,shutil,stat,sys,uuid
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 sys.path.insert(0,str(ROOT/'tools'))
@@ -27,7 +27,9 @@ def atomic(path,value):
     temp=path.with_name(path.name+'.partial');temp.write_text(json.dumps(value,indent=2),encoding='utf8');os.replace(temp,path)
 
 def setup():
-    parser=argparse.ArgumentParser();parser.add_argument('--assets-root',type=Path,default=None)
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--assets-root',type=Path,help='Local root containing the pinned third_party auxiliary files (defaults to the checkout in offline mode).')
+    parser.add_argument('--offline',action='store_true',help='Use only local pinned installer inputs. Skip optional support preparation.')
     parser.add_argument('--verify-all',action='store_true',help='Recheck all installed runtime RECORD hashes and imports, ignoring recent verification metadata.')
     args=parser.parse_args();folder=ROOT/'.setup';resources=folder/'bootstrap-git';resources.mkdir(parents=True,exist_ok=True)
     cache_dependency_files(ROOT)
@@ -57,31 +59,39 @@ def setup():
             support_ready=(previous['support_sha256']==sha(support_path) and bool(inventory) and all(unchanged(row) for row in inventory))
         except (OSError,ValueError,KeyError,TypeError):support_ready=False
         support_stage=folder/('git-support-'+uuid.uuid4().hex)
-        if not support_ready:
-            support_stage.mkdir()
-            from support_components import stage as stage_support
-            stage_support(support_stage, resources/'support-downloads', support)
-        if args.assets_root:stage_assets(args.assets_root,ROOT)
-        else:stage_assets(None,ROOT,download=True)
-        logs=folder/'logs';logs.mkdir(exist_ok=True)
-        ids=engine.group_ids(lock)
-        checked,retained=reuse_verification(ROOT,lock,ids,args.verify_all)
-        reused=engine.reusable_groups(ROOT,lock,None,logs,checked=checked)
-        stage,reports=engine.install_runtimes(ROOT,resources,lock,None,reused)
-        names=[*engine.TARGETS.values(),*sorted(roots)]
-        if not (ROOT/'SETUP_RECEIPT.json').is_file():
-            conflicts=[name for name in names if (ROOT/name).exists()]
-            if conflicts:raise RuntimeError('Existing unmanaged runtime files were preserved: '+', '.join(conflicts))
-        for name in names:
-            dest=ROOT/name
-            if dest.exists() and (dest.is_symlink() or dest.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                raise RuntimeError('A runtime path is a link; refusing to replace it: '+str(dest))
-        receipt=ROOT/'SETUP_RECEIPT.json';state=folder/'git-runtime-state.json'
-        assert_sources(frozen)
-        for group in lock['groups']:
-            key=group['key']
-            if key in retained and runtime_inventory(ROOT,group['target'])!=retained[key]['files']:
-                raise RuntimeError('Runtime files changed during setup: '+key+'. Rerun install.cmd --verify-all.')
+        if args.offline:stage_assets(args.assets_root,ROOT,verify_only=True)
+        try:
+            if not support_ready:
+                support_stage.mkdir()
+                from support_components import stage as stage_support
+                stage_support(support_stage, resources/'support-downloads', support, offline=args.offline)
+            if not args.offline:stage_assets(args.assets_root,ROOT,download=args.assets_root is None)
+            logs=folder/'logs';logs.mkdir(exist_ok=True)
+            ids=engine.group_ids(lock)
+            checked,retained=reuse_verification(ROOT,lock,ids,args.verify_all)
+            reused=engine.reusable_groups(ROOT,lock,None,logs,checked=checked)
+            stage,reports=engine.install_runtimes(ROOT,resources,lock,None,reused,offline=args.offline)
+            names=[*engine.TARGETS.values(),*sorted(roots)]
+            if not (ROOT/'SETUP_RECEIPT.json').is_file():
+                conflicts=[name for name in names if (ROOT/name).exists()]
+                if conflicts:raise RuntimeError('Existing unmanaged runtime files were preserved: '+', '.join(conflicts))
+            for name in names:
+                dest=ROOT/name
+                if dest.exists() and (dest.is_symlink() or dest.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise RuntimeError('A runtime path is a link; refusing to replace it: '+str(dest))
+            receipt=ROOT/'SETUP_RECEIPT.json';state=folder/'git-runtime-state.json'
+            assert_sources(frozen)
+            for group in lock['groups']:
+                key=group['key']
+                if key in retained and runtime_inventory(ROOT,group['target'])!=retained[key]['files']:
+                    raise RuntimeError('Runtime files changed during setup: '+key+'. Rerun install.cmd --verify-all.')
+            if args.offline and args.assets_root:
+                stage_assets(args.assets_root,ROOT)
+        except BaseException:
+            # Support stages are unique and not yet referenced by a promotion.
+            # Avoid accumulating full Blender extractions on offline cache misses.
+            if args.offline and support_stage.exists():engine.remove_owned(folder,support_stage)
+            raise
         journal,transaction=begin(ROOT)
         try:
             for name in names:
@@ -109,7 +119,10 @@ def setup():
         try:save_verification(ROOT,lock,ids,reports,retained)
         except (OSError,ValueError) as exc:
             print('Recent verification metadata could not be saved; the next install will fully verify: '+str(exc),flush=True)
-        from tools.optional_support import prepare as prepare_support
-        prepare_support(ROOT)
+        if args.offline:
+            print('Offline base installation complete. Optional camera alignment and FastCam preparation were skipped.',flush=True)
+        else:
+            from tools.optional_support import prepare as prepare_support
+            prepare_support(ROOT)
 
 if __name__=='__main__':setup()

@@ -10,6 +10,8 @@
 
 ## Windows 快速开始
 
+需要在不接入外网的电脑上首次安装时，使用[GVHMR 单人身体离线安装](docs/OFFLINE_BODY.zh-CN.md)。它需要匹配版本的可信本地安装素材和单独取得的五项模型，不会联网兜底。
+
 1. 从 GitHub 克隆或下载此分支。在项目目录运行 `install.cmd`，准备私有运行环境。安装结束后用 `RGBMoCap.cmd` 打开软件；安装选项和硬件要求见[上游说明](README.md)。
 2. 在右侧选择 **GVHMR**。首次测试单人身体动作时，可先关闭 **HTD 身体细化**、**FootMR 足部细化** 和 **HandFlow 手指动捕**。
 3. 打开 **模型管理器**。基础 GVHMR 需要 YOLO、GVHMR、HMR2、ViTPose 和 SMPL-X v1.1 Neutral。前四项支持自动下载；SMPL-X 需要本人通过[官方站点](https://smpl-x.is.tue.mpg.de/download.php)按提供方条款获取。解压标准 v1.1 的 ZIP 后，在「人体模型／SMPL-X 中性」一行导入 `models/smplx/SMPLX_NEUTRAL.npz`，不要选择 ZIP、`.pkl` 或移除发髻版本。

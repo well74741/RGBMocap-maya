@@ -76,11 +76,12 @@ def validate_package(p):
         if u.scheme!='https' or u.hostname not in {'files.pythonhosted.org','download.pytorch.org','download-r2.pytorch.org'}:
             raise ValueError('Unapproved package source')
 
-def download(p,cache,cancel,completed,total):
-    validate_package(p);folder=inside(cache,cache/p['sha256']);folder.mkdir(parents=True,exist_ok=True)
-    dest=folder/p['filename'];partial=dest.with_name(dest.name+'.partial')
+def download(p,cache,cancel,completed,total,*,offline=False):
+    validate_package(p);folder=inside(cache,cache/p['sha256']);dest=folder/p['filename']
     if dest.is_file() and dest.stat().st_size==p['bytes'] and sha(dest)==p['sha256']:
         emit(message='Using verified download: '+p['name'],phase='download',current=completed+p['bytes'],total=total);return dest
+    if offline:raise RuntimeError('Offline setup: missing or invalid pinned wheel: '+str(dest))
+    folder.mkdir(parents=True,exist_ok=True);partial=dest.with_name(dest.name+'.partial')
     for attempt in range(3):
         check_cancel(cancel);start=partial.stat().st_size if partial.exists() else 0
         headers={'User-Agent':'RGBMoCap-Setup/1'}
@@ -111,7 +112,7 @@ def download(p,cache,cancel,completed,total):
 
 def python_home(root,version):
     p=inside(root,root/'.setup/python'/f'cpython-{version}-windows-x86_64-none')
-    if not (p/'python.exe').is_file():raise RuntimeError('The private Python download is incomplete: '+version)
+    if not (p/'python.exe').is_file():raise RuntimeError('The private Python installation is incomplete: '+str(p/'python.exe'))
     return p
 
 def verify_group(stage,group,root,cancel,logs):
@@ -157,10 +158,12 @@ def prune_runtime(folder):
             p=Path(current)/name
             if p.suffix.lower() in {'.lib','.exp','.pdb','.obj','.o','.a','.ilk','.pyc','.pyo'}:p.unlink()
 
-def install_runtimes(root,resources,lock,cancel,reused=None):
+def install_runtimes(root,resources,lock,cancel,reused=None,*,offline=False):
     setup=inside(root,root/'.setup');stage=inside(setup,setup/'staging'/lock['id']);stage.mkdir(parents=True,exist_ok=True)
     logs=setup/'logs';logs.mkdir(exist_ok=True);cache=setup/'downloads';cache.mkdir(exist_ok=True);uv=resources/'uv.exe'
-    if sha(uv)!=lock['uv_sha256']:raise ValueError('Setup helper verification failed')
+    if offline and (not uv.is_file() or sha(uv)!=lock['uv_sha256']):
+        raise RuntimeError('Offline setup: missing or invalid pinned uv.exe: '+str(uv))
+    if not offline and sha(uv)!=lock['uv_sha256']:raise ValueError('Setup helper verification failed')
     reused=reused or {}
     # A previous interrupted run may leave this lock's staged directories.
     # Reused groups must refer only to the validated live installation, never
@@ -174,8 +177,13 @@ def install_runtimes(root,resources,lock,cancel,reused=None):
             (stage/('complete-'+key+'.json')).unlink(missing_ok=True)
     pending=[g for g in lock['groups'] if g['key'] not in reused]
     for version in sorted({g['python'] for g in pending}):
-        emit(message='Preparing private Python '+version,phase='python',current=0,total=0)
-        run([uv,'python','install',version,'--install-dir',setup/'python','--no-bin','--no-registry','--no-config','--no-progress','--cache-dir',setup/'uv-cache'],root,cancel,logs/('python-'+version+'.log'))
+        check_cancel(cancel)
+        if offline:
+            # Do not let uv discover, fetch or reconstruct Python from its own cache.
+            python_home(root,version)
+        else:
+            emit(message='Preparing private Python '+version,phase='python',current=0,total=0)
+            run([uv,'python','install',version,'--install-dir',setup/'python','--no-bin','--no-registry','--no-config','--no-progress','--cache-dir',setup/'uv-cache'],root,cancel,logs/('python-'+version+'.log'))
     unique={p['sha256']:p for g in pending for p in g['packages']};local={};total=sum(p['bytes'] for p in unique.values() if p.get('url'));completed=0
     for digest,p in unique.items():
         if p.get('bundled'):
@@ -183,7 +191,7 @@ def install_runtimes(root,resources,lock,cancel,reused=None):
             if sha(wheel)!=digest:raise ValueError('Bundled compatibility file is damaged')
             local[digest]=wheel
         else:
-            local[digest]=download(p,cache,cancel,completed,total);completed+=p['bytes']
+            local[digest]=download(p,cache,cancel,completed,total,offline=offline);completed+=p['bytes']
     reports=dict(reused)
     for index,g in enumerate(lock['groups']):
         check_cancel(cancel);key=g['key']
@@ -206,8 +214,10 @@ def install_runtimes(root,resources,lock,cancel,reused=None):
             target=dest;target.mkdir()
         req=stage/(key+'-wheels.txt')
         req.write_text('\n'.join(local[p['sha256']].as_uri()+' --hash=sha256:'+p['sha256'] for p in g['packages'])+'\n',encoding='utf8')
-        run([uv,'pip','install','--python',py,'--target',target,'--no-deps','--offline','--no-index',
-             '--no-config','--require-hashes','--only-binary',':all:','--link-mode','copy','--no-cache','-r',req],root,cancel,logs/(key+'-install.log'))
+        command=[uv,'pip','install','--python',py,'--target',target,'--no-deps','--offline','--no-index',
+                 '--no-config','--require-hashes','--only-binary',':all:','--link-mode','copy','--no-cache','-r',req]
+        if offline:command.append('--no-python-downloads')
+        run(command,root,cancel,logs/(key+'-install.log'))
         prune_runtime(dest);reports[key]=verify_group(stage,g,root,cancel,logs);atomic_json(receipt,reports[key])
         emit(message=key+' runtime verified',phase='install',current=index+1,total=len(lock['groups']))
     return stage,reports

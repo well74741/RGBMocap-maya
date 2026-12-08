@@ -3,7 +3,8 @@ from pathlib import Path
 import argparse,json,shutil,urllib.request
 from runtime_support import ROOT,sha
 
-def stage(source,dest,download=False):
+def stage(source,dest,download=False,*,verify_only=False):
+    if verify_only and download:raise ValueError('Cannot download in verify-only mode')
     source=Path(source).resolve() if source else None;dest=Path(dest).resolve();rows=json.loads((ROOT/'installer/external-assets.json').read_text(encoding='utf-8'))['files'];copied=[]
     for r in rows:
         target=dest/r['path'];original=(source/r['path']) if source else target
@@ -19,9 +20,10 @@ def stage(source,dest,download=False):
             if last or not target.is_file():raise RuntimeError('Download unavailable; acquire the exact upstream file manually: '+r['path']) from last
             original=target
         if not original.is_file():raise FileNotFoundError('Acquire the matching upstream auxiliary data: '+str(original))
-        if original.stat().st_size!=r['bytes'] or sha(original)!=r['sha256']:raise ValueError('Wrong auxiliary asset: '+r['path'])
-        target.parent.mkdir(parents=True,exist_ok=True)
-        if original!=target:shutil.copy2(original,target)
+        if original.stat().st_size!=r['bytes'] or sha(original)!=r['sha256']:raise ValueError('Wrong auxiliary asset: '+str(original))
+        if not verify_only and original!=target:
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(original,target)
         copied.append(r['path'])
     return copied
 
