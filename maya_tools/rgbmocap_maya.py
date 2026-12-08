@@ -288,6 +288,15 @@ def _load_sibling(name):
     return scope
 
 
+def _shelf_command(path):
+    normalized = _path(path).replace('\\', '/')
+    # Keep the Unicode filesystem path for open(), but a short ASCII compile
+    # label for Maya 2020 / Python 2, which rejects Unicode path components.
+    return ("p = {0!r}\ns = {{'__file__': p, '__name__': 'rgbmocap_maya'}}\n"
+            "with open(p, 'rb') as f:\n    eval(compile(f.read(), 'rgbmocap_maya.py', 'exec', 0, True), s)\n"
+            "s['show']()").format(normalized)
+
+
 def install_shelf(*_args):
     """Explicitly add/update our own Shelf button; never change userSetup.py."""
     choice = cmds.confirmDialog(title=u'安装 RGBMoCap 工具架入口',
@@ -300,8 +309,7 @@ def install_shelf(*_args):
     if not shelf:
         raise RuntimeError(u'请先选择一个 Maya 工具架标签。')
     tag = 'RGBMoCapConnectLauncher'
-    path = _path(__file__).replace('\\', '/')
-    command = "p = {0!r}\ns = {{'__file__': p, '__name__': 'rgbmocap_maya'}}\nwith open(p, 'rb') as f:\n    eval(compile(f.read(), p, 'exec'), s)\ns['show']()".format(path)
+    command = _shelf_command(__file__)
     buttons = [node for node in (cmds.shelfLayout(shelf, q=True, childArray=True) or [])
                if cmds.objectTypeUI(node) == 'shelfButton' and cmds.shelfButton(node, q=True, docTag=True) == tag]
     if buttons:

@@ -18,7 +18,7 @@ def run(project, fbx, screenshot=None):
     def load():
         scope = {'__file__': path, '__name__': 'connect_panel_test'}
         with open(path, 'rb') as stream:
-            eval(compile(stream.read(), path, 'exec', 0, True), scope)
+            eval(compile(stream.read(), 'rgbmocap_maya.py', 'exec', 0, True), scope)
         return scope
 
     before = set(cmds.ls(uuid=True) or [])
@@ -31,7 +31,7 @@ def run(project, fbx, screenshot=None):
     assert not old.alive and old_id not in [row['id'] for row in queue['list_receivers']()]
     assert set(cmds.ls(uuid=True) or []) == before
     assert panel.isWindow() and not cmds.workspaceControl(dock, exists=True)
-    assert old.time_callback is None and panel.time_callback is not None
+    assert not old.keyboard_filter_active and panel.keyboard_filter_active
     assert panel.mode.currentIndex() == 1 and not panel.apply_button.isEnabled()
     assert not panel.advanced.isChecked()
     assert panel.panel_preview_toggle.isChecked() and panel.panel_preview.isVisible()
@@ -80,18 +80,18 @@ def run(project, fbx, screenshot=None):
         nodes_before = set(cmds.ls(uuid=True) or [])
         options_before = first['_playback_range']()
         panel.clip.seekRequested.emit(hi)
-        assert cmds.currentTime(q=True) == 101 + hi - lo and panel.clip._playhead == hi
+        assert cmds.currentTime(q=True) == 101 and panel.clip._playhead == hi
         cmds.currentTime(102)
-        assert panel.clip._playhead == lo+1
+        assert panel.clip._playhead == hi
         panel.clip.rangeEdited.emit(lo+1.6, hi-1.6)
         assert panel.trim == (lo+2, hi-2)
-        assert cmds.currentTime(q=True) == 101 and panel.clip._playhead == lo+2
+        assert cmds.currentTime(q=True) == 102 and panel.clip._playhead == lo+2
         panel.first.setValue(lo+1)
         assert panel.require_source()['frames'] == (lo+1, hi-2)
         assert first['_playback_range']() == options_before  # Scrubbing never re-ranges Maya.
         assert set(cmds.ls(uuid=True) or []) == nodes_before  # Retiming reuses existing DG.
         panel.start.setValue(200)
-        assert cmds.currentTime(q=True) == 200 and panel.clip._playhead == lo+1
+        assert cmds.currentTime(q=True) == 102 and panel.clip._playhead == lo+1
         panel.show_full_timeline()
         assert cmds.playbackOptions(q=True, minTime=True) == 199
         assert cmds.playbackOptions(q=True, maxTime=True) == 199 + hi - lo
@@ -102,18 +102,66 @@ def run(project, fbx, screenshot=None):
         panel.show_full_timeline()
         assert cmds.playbackOptions(q=True, minTime=True) == 100
         assert cmds.playbackOptions(q=True, maxTime=True) == 100 + hi - lo
-        # Start real Maya playback, not the prior panel timer or a simulated signal.
+        # Actual Qt key dispatch in the floating window. Both presses leave
+        # Maya time, range and play state untouched.
+        panel.seek(panel.trim[0])
+        QtWidgets.QApplication.setActiveWindow(panel)
+        panel.panel_preview.setFocus()
+        assert panel.isActiveWindow()
+        maya_time = cmds.currentTime(q=True)
+        maya_ranges = first['_playback_range']()
+        QtTest.QTest.keyClick(panel.panel_preview, QtCore.Qt.Key_Space)
+        assert panel.play_timer.isActive() and not cmds.play(q=True, state=True)
+        QtTest.QTest.keyClick(panel.panel_preview, QtCore.Qt.Key_Space)
+        assert not panel.play_timer.isActive()
+        QtTest.QTest.keyClick(panel.panel_preview, QtCore.Qt.Key_Space)
+        wait_for_events(350)
+        assert panel.panel_frame == panel.trim[1] and not panel.play_timer.isActive(), (
+            panel.panel_frame, panel.trim, panel.play_timer.isActive(), panel.play_clock.elapsed())
+        assert cmds.currentTime(q=True) == maya_time and first['_playback_range']() == maya_ranges
+
+        # Space is still a text character in editable fields and other windows.
+        panel.advanced.setChecked(True)
+        panel.fbx_path.setText('FBX')
+        panel.fbx_path.setFocus()
+        QtTest.QTest.keyClick(panel.fbx_path, QtCore.Qt.Key_Space)
+        assert panel.fbx_path.text() == 'FBX ' and not panel.play_timer.isActive()
+        panel.fbx_path.clear()
+        panel.advanced.setChecked(False)
+        panel.start.setFocus()
+        QtTest.QTest.keyClick(panel.start.lineEdit(), QtCore.Qt.Key_Space)
+        assert panel.play_timer.isActive() and panel.start.value() == 101
+        QtTest.QTest.keyClick(panel.start.lineEdit(), QtCore.Qt.Key_Space)
+        assert not panel.play_timer.isActive()
+        other = QtWidgets.QLineEdit()
+        try:
+            other.show()
+            QtWidgets.QApplication.setActiveWindow(other)
+            other.setFocus()
+            QtTest.QTest.keyClick(other, QtCore.Qt.Key_Space)
+            assert other.text() == ' ' and not panel.play_timer.isActive()
+        finally:
+            other.close()
+            QtWidgets.QApplication.setActiveWindow(panel)
+            panel.panel_preview.setFocus()
+
+        # Explicit native playback, while the panel cursor stays independent.
+        panel.seek(panel.trim[0])
         cmds.playbackOptions(loop='continuous')
-        panel.play_button.click()
+        panel.maya_play_button.click()
         assert cmds.play(q=True, state=True)
         assert cmds.playbackOptions(q=True, minTime=True) == 101
         assert cmds.playbackOptions(q=True, maxTime=True) == 101 + hi-2 - (lo+1)
+        QtTest.QTest.keyClick(panel.panel_preview, QtCore.Qt.Key_Space)
+        assert panel.play_timer.isActive() and cmds.play(q=True, state=True)
+        QtTest.QTest.keyClick(panel.panel_preview, QtCore.Qt.Key_Space)
+        assert not panel.play_timer.isActive() and cmds.play(q=True, state=True)
+        cursor = panel.clip._playhead
         wait_for_events(175)
         panel.pause_maya()
-        assert panel.clip._playhead == cmds.currentTime(q=True) - panel.offset()
-        assert not cmds.play(q=True, state=True)
+        assert panel.clip._playhead == cursor and not cmds.play(q=True, state=True)
 
-        # A single synchronized mannequin is already visible without adding scene nodes.
+        # Removing the Maya proxy does not affect the independent Qt preview.
         assert panel.panel_preview.isVisible()
         panel.seek(panel.trim[0]+1)
         wait_for_events()
@@ -126,7 +174,11 @@ def run(project, fbx, screenshot=None):
         assert panel.trim == trim and panel.source is source and panel.play_button.isEnabled()
         cmds.currentTime(104)
         wait_for_events()
+        assert panel.panel_preview._faces == faces
+        panel.seek(panel.trim[0]+3)
+        wait_for_events()
         assert panel.panel_preview._faces and panel.panel_preview._faces != faces
+        assert cmds.currentTime(q=True) == 104
         panel.viewport_toggle.click()
         assert panel.native_preview and panel.preview_synced and panel.trim == trim
         group = panel.native_preview.group
@@ -267,7 +319,7 @@ def run(project, fbx, screenshot=None):
             assert panel.scroll.viewport().rect().contains(flow_rect(widget)), (widget.accessibleName(), flow_rect(widget))
         if screenshot:
             assert panel.grab().save(screenshot)
-        print('PASS: default preview and wide/compact layout, normalized heading, library reopening, and matching bake span')
+        print('PASS: scoped Space and independent preview, native playback, library reopening, and matching bake span')
     finally:
         panel.confirm_write = confirm
         if panel.report and panel.report['namespace'] not in source_namespaces:
@@ -277,7 +329,7 @@ def run(project, fbx, screenshot=None):
         panel.close()
         QtWidgets.QApplication.processEvents()
         assert not panel.alive and rid not in [row['id'] for row in queue['list_receivers']()]
-        closed = panel.time_callback is None and (group is None or not cmds.objExists(group))
+        closed = not panel.keyboard_filter_active and (group is None or not cmds.objExists(group))
         for node in test_nodes:
             if cmds.objExists(node):
                 cmds.delete(node)
@@ -288,4 +340,4 @@ def run(project, fbx, screenshot=None):
         cmds.playbackOptions(**previous_options)
         cmds.playbackOptions(loop=previous_loop)
         cmds.currentTime(previous_time)
-    assert closed, (panel.time_callback, group, cmds.objExists(group) if group else None)
+    assert closed, (panel.keyboard_filter_active, group, cmds.objExists(group) if group else None)

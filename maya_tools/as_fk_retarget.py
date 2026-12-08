@@ -19,7 +19,8 @@ def _helper(name):
         path = os.path.join(os.path.dirname(__file__), name + '.py')
         env = {'__file__': path, '__name__': name}
         with open(path, 'rb') as stream:
-            eval(compile(stream.read(), path, 'exec'), env)
+            # Maya 2020's Python 2 cannot compile with a non-ASCII filename.
+            eval(compile(stream.read(), name + '.py', 'exec'), env)
         _HELPERS[name] = env
     return _HELPERS[name]
 

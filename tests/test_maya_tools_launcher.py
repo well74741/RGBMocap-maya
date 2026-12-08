@@ -3,6 +3,8 @@
 from __future__ import print_function
 
 import os
+import shutil
+import tempfile
 import unittest
 
 try:
@@ -25,8 +27,10 @@ def load_tool():
 @unittest.skipIf(cmds is None, 'Requires Maya Python')
 class MayaToolsLauncherTests(unittest.TestCase):
     def tearDown(self):
-        if not cmds.about(batch=True) and cmds.workspaceControl('rgbMocapConnectWorkspaceControl', exists=True):
-            cmds.deleteUI('rgbMocapConnectWorkspaceControl')
+        if not cmds.about(batch=True):
+            panel = getattr(cmds, '_rgbmocap_qt_panel', None)
+            if panel is not None:
+                panel.close()
 
     def test_repeated_load_reads_sibling_and_leaves_scene_unchanged(self):
         nodes = set(cmds.ls(uuid=True) or [])
@@ -45,8 +49,29 @@ class MayaToolsLauncherTests(unittest.TestCase):
             panel = second['show']()
             self.assertFalse(old.alive)
             self.assertEqual(panel.windowTitle(), u'RGBMoCap · Maya Connect')
-            self.assertTrue(cmds.workspaceControl('rgbMocapConnectWorkspaceControl', exists=True))
+            self.assertTrue(panel.isWindow())
+            self.assertFalse(cmds.workspaceControl('rgbMocapConnectWorkspaceControl', exists=True))
         self.assertEqual(set(cmds.ls(uuid=True) or []), nodes)
+
+    def test_shelf_code_reads_from_unicode_deployment_folder(self):
+        temp = tempfile.mkdtemp(prefix='rgbmocap-launcher-')
+        try:
+            folder = os.path.join(temp, u'共享工具', u'动作预览')
+            os.makedirs(folder)
+            for name in ('rgbmocap_maya.py', 'as_fk_retarget.py', 'rig_schema.py', 'layer_edit.py',
+                         'motion_library.py', 'connect_queue.py'):
+                shutil.copyfile(os.path.join(TOOLS, name), os.path.join(folder, name))
+            path = os.path.join(folder, 'rgbmocap_maya.py')
+            command = load_tool()['_shelf_command'](path)
+            scope = {}
+            # Exercise exactly the Shelf reader without opening a GUI in mayapy.
+            eval(compile(command.rsplit('\n', 1)[0], '<test shelf>', 'exec'), scope)
+            loaded = scope['s']
+            self.assertEqual(loaded['__file__'], path.replace('\\', '/'))
+            self.assertTrue(loaded['_retarget_engine']()['_helper']('layer_edit'))
+            self.assertTrue(callable(loaded['_load_sibling']('motion_library')['list_entries']))
+        finally:
+            shutil.rmtree(temp)
 
 
 if __name__ == '__main__':

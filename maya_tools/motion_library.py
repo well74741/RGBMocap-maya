@@ -23,7 +23,7 @@ def _load_file_helpers():
     helpers = types.ModuleType(str('_rgbmocap_library_files'))
     helpers.__file__ = path
     with open(path, 'rb') as stream:
-        eval(compile(stream.read(), path, 'exec'), helpers.__dict__)
+        eval(compile(stream.read(), str('connect_queue.py'), 'exec'), helpers.__dict__)
     return helpers
 
 

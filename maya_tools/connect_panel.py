@@ -134,7 +134,13 @@ class ConnectPanel(QtWidgets.QWidget):
         self.native_preview = None
         self.preview_synced = False
         self.bounds = self.trim = None
-        self.time_callback = None
+        self.keyboard_filter_active = False
+        self.panel_frame = None
+        self.play_origin = None
+        self.play_clock = QtCore.QElapsedTimer()
+        self.play_timer = QtCore.QTimer(self)
+        self.play_timer.setInterval(16)
+        self.play_timer.timeout.connect(self.tick_panel_playback)
         self.source_label = None
         self.library_root = None
         self.library_save_result = None
@@ -142,7 +148,7 @@ class ConnectPanel(QtWidgets.QWidget):
         self.pending_pose_frame = None
         self.pose_timer = QtCore.QTimer(self)
         self.pose_timer.setSingleShot(True)
-        self.pose_timer.setInterval(30)
+        self.pose_timer.setInterval(20)
         self.pose_timer.timeout.connect(self.draw_panel_pose)
         self.profiles = getattr(cmds, '_rgbmocap_target_profiles', None)
         if self.profiles is None:
@@ -248,10 +254,10 @@ class ConnectPanel(QtWidgets.QWidget):
         self.panel_preview.setMaximumHeight(265)
         self.panel_preview.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.panel_preview.setEmptyText('导入动作后，在这里预览完整人偶。')
-        self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
+        self.panel_preview.setToolTip('独立预览；在本窗口按空格播放或暂停，拖动人偶旋转视角。')
         preview_layout.addWidget(self.panel_preview, 1)
 
-        self.preview_timestamp = _label('裁剪轨与 Maya 时间轴同步。', True)
+        self.preview_timestamp = _label('独立预览 · 本窗口空格键播放／暂停', True)
         trim_layout.addWidget(self.preview_timestamp)
         self.clip = clip_class()
         self.clip.setSnapToFrames(True)
@@ -260,23 +266,29 @@ class ConnectPanel(QtWidgets.QWidget):
         trim_layout.addWidget(self.clip)
         row = QtWidgets.QHBoxLayout()
         reset = _button('恢复全段', self.reset_trim)
-        self.play_button = _button('播放保留段', self.play_trim)
-        self.play_button.setToolTip('将 Maya 播放范围设为最终写入区间，并用 Maya 自身播放。')
-        self.full_time_button = _button('时间轴看全段', self.show_full_timeline)
-        self.full_time_button.setToolTip('在 Maya 时间轴上显示整个源动作的映射范围，保留当前裁剪。')
+        self.play_button = _button('播放预览', self.toggle_panel_playback)
+        self.play_button.setToolTip('播放或暂停面板人偶（空格），不影响 Maya 播放。')
+        self.maya_play_button = _button('Maya 播放', self.play_in_maya)
+        self.maya_play_button.setToolTip('将 Maya 播放范围设为写入区间，只在 Maya 视口播放。')
+        self.full_time_button = _button('Maya 全段', self.show_full_timeline)
+        self.full_time_button.setToolTip('在 Maya 时间轴显示整个动作的映射范围，不改变面板播放。')
         self.range_actions = [reset]
-        row.addWidget(reset, 1)
         row.addWidget(self.play_button, 1)
-        row.addWidget(self.full_time_button, 1)
+        row.addWidget(reset, 1)
         trim_layout.addLayout(row)
+        native_row = QtWidgets.QHBoxLayout()
+        for widget in (self.maya_play_button, self.full_time_button):
+            widget.setProperty('compact', True)
+            native_row.addWidget(widget, 1)
+        preview_layout.addLayout(native_row)
         grid = QtWidgets.QGridLayout()
         self.first = _spin('源动作首帧')
         self.last = _spin('源动作尾帧')
         for i, (name, field) in enumerate((('首帧', self.first), ('尾帧', self.last))):
             label = _label(name)
             label.setBuddy(field)
-            here = _button('用 Maya 当前帧', partial(self.trim_at_current, field))
-            here.setAccessibleName('用 Maya 当前帧设置' + name)
+            here = _button('用预览帧', partial(self.trim_at_preview, field))
+            here.setAccessibleName('用预览帧设置' + name)
             grid.addWidget(label, i, 0)
             grid.addWidget(field, i, 1)
             grid.addWidget(here, i, 2)
@@ -395,10 +407,32 @@ class ConnectPanel(QtWidgets.QWidget):
             self.output(self.text(exc))
         for event in ('NewSceneOpened', 'SceneOpened'):
             self.callbacks.append(cmds.scriptJob(event=[event, self.scene_changed], protected=True))
-        # Unlike a scriptJob, the DG callback also sees Maya's native playback.
-        self.time_callback = om.MDGMessage.addTimeChangeCallback(self.maya_time_changed)
+        # Claim Space before Maya's global shortcut dispatch, but only for this
+        # active window and its widgets (never for Maya or separate dialogs).
+        QtWidgets.QApplication.instance().installEventFilter(self)
+        self.keyboard_filter_active = True
         self.timer.start()
         self.poll()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        qt = QtCore.Qt
+        events = QtCore.QEvent
+        if (kind not in (events.ShortcutOverride, events.KeyPress, events.KeyRelease)
+                or not self.alive or not self.isActiveWindow()
+                or not isinstance(watched, QtWidgets.QWidget) or watched.window() is not self
+                or event.key() != qt.Key_Space or event.modifiers() != qt.NoModifier):
+            return False
+        if kind == events.ShortcutOverride:
+            event.accept()
+            return True
+        if (isinstance(watched, (QtWidgets.QLineEdit, QtWidgets.QPlainTextEdit, QtWidgets.QTextEdit))
+                and not watched.isReadOnly() and not isinstance(watched.parentWidget(), QtWidgets.QAbstractSpinBox)):
+            return False  # Space in a text field (not a frame field) stays text.
+        if kind == events.KeyPress and not event.isAutoRepeat():
+            self.toggle_panel_playback()
+        event.accept()
+        return True
 
     def output(self, message, summary=None):
         message = self.text(message)
@@ -426,7 +460,7 @@ class ConnectPanel(QtWidgets.QWidget):
             return
         self.finish_library_save()
         self.update_destination()
-        self.refresh_play_button()
+        self.refresh_maya_play_button()
         if self.receiver is None:
             return
         try:
@@ -729,6 +763,7 @@ class ConnectPanel(QtWidgets.QWidget):
         if expanded:
             self.update_playhead()
         else:
+            self.stop_panel_playback()
             self.pose_timer.stop()
 
     def draw_panel_pose(self):
@@ -743,20 +778,22 @@ class ConnectPanel(QtWidgets.QWidget):
             if self.pose_sampler is None:
                 self.pose_sampler = self.preview_api['SourcePose'](self.source, self.engine)
             self.panel_preview.setPose(self.pose_sampler.pose(frame))
-            self.panel_preview.setToolTip('跟随 Maya 时间轴；拖动人偶旋转视角。')
+            self.panel_preview.setToolTip('独立预览；在本窗口按空格播放或暂停，拖动人偶旋转视角。')
         except Exception as exc:
             self.panel_preview.setPose({})
             self.panel_preview.setEmptyText('无法预览源动作')
             self.panel_preview.setToolTip(self.text(exc))
 
     def clear_trim(self):
+        self.stop_panel_playback()
+        self.panel_frame = None
         self.bounds = self.trim = None
         self.pose_timer.stop()
         self.pose_sampler = None
         self.pending_pose_frame = None
         self.panel_preview.setPose({})
         self.panel_preview.setEmptyText('请先导入源动作')
-        self.preview_timestamp.setText('裁剪轨和面板预览与 Maya 时间轴同步。')
+        self.preview_timestamp.setText('独立预览 · 本窗口空格键播放／暂停')
         self.clip.clear()
         for field in (self.first, self.last):
             blocked = field.blockSignals(True)
@@ -803,8 +840,7 @@ class ConnectPanel(QtWidgets.QWidget):
             self.output('参考帧检查失败：' + self.text(exc))
             return
         self.create_viewport_preview()
-        # Normally already at the captured frame; snap any subframe now.
-        self.set_maya_time(self.start.value())
+        self.panel_frame = self.trim[0]
         self.update_playhead()
         self.refresh_buttons()
 
@@ -851,19 +887,17 @@ class ConnectPanel(QtWidgets.QWidget):
         old = self.trim
         self.set_trim(first, last)
         if old != self.trim:
-            self.pause_maya()
             if old[0] != self.trim[0]:
                 self.align_preview()
             self.seek(self.trim[0] if old[0] != self.trim[0] else self.trim[1])
         self.refresh_buttons()
 
-    def trim_at_current(self, field):
-        if self.trim is not None:
-            self.field_changed(field, _nearest_frame(cmds.currentTime(q=True) - self.offset()))
+    def trim_at_preview(self, field):
+        if self.trim is not None and self.panel_frame is not None:
+            self.field_changed(field, self.panel_frame)
 
     def reset_trim(self):
         if self.bounds is not None and not self.busy:
-            self.pause_maya()
             self.set_trim(*self.bounds)
             self.align_preview()
             self.seek(self.trim[0])
@@ -871,58 +905,81 @@ class ConnectPanel(QtWidgets.QWidget):
 
     def start_changed(self, *_args):
         if self.trim is not None and not self.busy:
-            self.pause_maya()
             self.align_preview()
-            self.set_maya_time(self.start.value())
+            self.update_playhead()
         self.update_duration()
 
     def use_maya_start(self):
         if not self.busy:
-            self.pause_maya()
             self.start.setValue(_nearest_frame(cmds.currentTime(q=True)))
 
-    def maya_time_changed(self, time, *_args):
-        self.update_playhead(time.asUnits(om.MTime.uiUnit()))
-
-    def update_playhead(self, current=None):
-        if not self.alive or self.busy or self.trim is None:
+    def update_playhead(self):
+        if not self.alive or self.busy or self.trim is None or self.panel_frame is None:
             return
-        current = cmds.currentTime(q=True) if current is None else current
-        src = current - self.offset()
+        src = self.panel_frame
         self.clip.setPlayhead(src)
-        inside = self.bounds[0] <= src <= self.bounds[1]
-        if inside:
-            caption = 'Maya {0:g} 帧  ↔  源 {1:g} 帧'.format(current, src)
+        if self.trim[0] <= src <= self.trim[1]:
+            caption = '预览 {0:g} 帧 · 对应 Maya {1:g} 帧'.format(src, src + self.offset())
         else:
-            caption = 'Maya {0:g} 帧  ·  源动作范围外'.format(current)
+            caption = '预览 {0:g} 帧 · 在保留范围外'.format(src)
         if self.preview_timestamp.text() != caption:
             self.preview_timestamp.setText(caption)
         if self.panel_preview.isVisible():
-            self.pending_pose_frame = src if inside else None
-            # Coalesce playback/drag events and sample outside the Maya DG callback.
+            self.pending_pose_frame = src
+            # Coalesce rapid drag and timer updates; sample the raw FBX read-only.
             if not self.pose_timer.isActive():
                 self.pose_timer.start()
 
-    def set_maya_time(self, frame):
-        if cmds.currentTime(q=True) != frame:
-            cmds.currentTime(frame, edit=True)
-        self.update_playhead(frame)
-
     def seek(self, frame):
         if self.alive and not self.busy and self.trim is not None:
-            self.pause_maya()
+            self.stop_panel_playback()
             lo, hi = self.bounds
-            self.set_maya_time(min(hi, max(lo, _nearest_frame(frame))) + self.offset())
+            self.panel_frame = min(hi, max(lo, _nearest_frame(frame)))
+            self.update_playhead()
 
-    def refresh_play_button(self):
-        caption = '暂停 Maya' if cmds.play(q=True, state=True) else '播放保留段'
-        if self.play_button.text() != caption:
-            self.play_button.setText(caption)
+    def toggle_panel_playback(self):
+        if self.play_timer.isActive():
+            self.stop_panel_playback()
+            return
+        if not self.alive or self.busy or self.trim is None:
+            return
+        lo, hi = self.trim
+        if lo == hi:
+            self.seek(lo)
+            return
+        self.panel_preview_toggle.setChecked(True)
+        if self.panel_frame is None or not lo <= self.panel_frame < hi:
+            self.panel_frame = lo
+        self.play_origin = self.panel_frame
+        self.update_playhead()
+        self.play_clock.start()
+        self.play_timer.start()
+        self.play_button.setText('暂停预览')
+
+    def tick_panel_playback(self):
+        if not self.alive or self.busy or not self.isVisible() or self.trim is None:
+            self.stop_panel_playback()
+            return
+        frame = min(self.trim[1], self.play_origin + int(self.play_clock.elapsed() * self.source['fps'] / 1000.0))
+        if frame != self.panel_frame:
+            self.panel_frame = frame
+            self.update_playhead()
+        if frame == self.trim[1]:
+            self.stop_panel_playback()
+
+    def stop_panel_playback(self):
+        self.play_timer.stop()
+        self.play_button.setText('播放预览')
+
+    def refresh_maya_play_button(self):
+        caption = 'Maya 暂停' if cmds.play(q=True, state=True) else 'Maya 播放'
+        if self.maya_play_button.text() != caption:
+            self.maya_play_button.setText(caption)
 
     def pause_maya(self):
         if cmds.play(q=True, state=True):
             cmds.play(state=False)
-        self.refresh_play_button()
+        self.refresh_maya_play_button()
 
     def require_source(self):
         if self.source is None or self.trim is None:
@@ -939,9 +996,9 @@ class ConnectPanel(QtWidgets.QWidget):
         lo, hi = (frame + offset for frame in self.bounds)
         cmds.playbackOptions(minTime=lo, maxTime=hi)
         if not lo <= cmds.currentTime(q=True) <= hi:
-            self.set_maya_time(self.start.value())
+            cmds.currentTime(self.start.value(), edit=True)
 
-    def play_trim(self):
+    def play_in_maya(self):
         try:
             if cmds.play(q=True, state=True):
                 self.pause_maya()
@@ -950,10 +1007,10 @@ class ConnectPanel(QtWidgets.QWidget):
             start = self.start.value()
             end = start + last - first
             cmds.playbackOptions(minTime=start, maxTime=end)
-            self.set_maya_time(start)
+            cmds.currentTime(start, edit=True)
             if end > start:
                 cmds.play(forward=True)
-            self.refresh_play_button()
+            self.refresh_maya_play_button()
         except Exception as exc:
             self.output('无法播放保留段：' + self.text(exc))
 
@@ -978,7 +1035,8 @@ class ConnectPanel(QtWidgets.QWidget):
         synced = ready and self.preview_synced
         self.save_motion_button.setEnabled(ready and self.library_save_result is None)
         self.save_motion_button.setText('正在收藏…' if self.library_save_result is not None else '收藏当前动作…')
-        self.play_button.setEnabled(ready and (self.native_preview is None or synced))
+        self.play_button.setEnabled(ready and self.trim[0] < self.trim[1])
+        self.maya_play_button.setEnabled(ready and (self.native_preview is None or synced))
         self.focus_button.setEnabled(synced)
         self.viewport_toggle.setEnabled(ready)
         self.viewport_toggle.setText('生成视口预览' if self.native_preview is None else '移除预览')
@@ -1010,6 +1068,7 @@ class ConnectPanel(QtWidgets.QWidget):
     def perform_bake(self):
         if self.busy:
             return
+        self.stop_panel_playback()
         try:
             self.pause_maya()
             row = self.active_target()
@@ -1039,6 +1098,12 @@ class ConnectPanel(QtWidgets.QWidget):
             self.update_playhead()
             self.update_destination()
 
+    def hideEvent(self, event):
+        if self.alive:
+            self.stop_panel_playback()
+            self.pose_timer.stop()
+        super(ConnectPanel, self).hideEvent(event)
+
     def closeEvent(self, event):
         self.cleanup()
         super(ConnectPanel, self).closeEvent(event)
@@ -1049,9 +1114,10 @@ class ConnectPanel(QtWidgets.QWidget):
         self.alive = False
         self.timer.stop()
         self.pose_timer.stop()
-        if self.time_callback is not None:
-            om.MMessage.removeCallback(self.time_callback)
-            self.time_callback = None
+        self.play_timer.stop()
+        if self.keyboard_filter_active:
+            QtWidgets.QApplication.instance().removeEventFilter(self)
+            self.keyboard_filter_active = False
         for callback in self.callbacks:
             if cmds.scriptJob(exists=callback):
                 cmds.scriptJob(kill=callback, force=True)
