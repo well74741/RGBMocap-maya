@@ -11,16 +11,6 @@ from maya.api import OpenMaya as om
 
 ROT = ('rotateX', 'rotateY', 'rotateZ')
 POS = ('translateX', 'translateY', 'translateZ')
-CORE = [('Hips', 'FKRoot_M', True), ('Spine1', 'FKSpine1_M', False),
-        ('Spine2', 'FKSpine2_M', False), ('Chest', 'FKChest_M', True),
-        ('Neck2', 'FKNeck_M', False), ('Head', 'FKHead_M', True)]
-for _side, _suffix in (('Left', '_L'), ('Right', '_R')):
-    for _src, _dst, _required in [('Shoulder', 'Scapula', False), ('Arm', 'Shoulder', True),
-                                  ('ForeArm', 'Elbow', True), ('Hand', 'Wrist', True),
-                                  ('Leg', 'Hip', True), ('Shin', 'Knee', True),
-                                  ('Foot', 'Ankle', True), ('ToeBase', 'Toes', False)]:
-        CORE.append((_side + _src, 'FK' + _dst + _suffix, _required))
-SWITCHES = ['FKIK%s_%s' % (limb, side) for limb in ('Arm', 'Leg') for side in 'LR'] + ['FKIKSpine_M']
 _HELPERS = {}
 
 
@@ -32,6 +22,11 @@ def _helper(name):
             eval(compile(stream.read(), path, 'exec'), env)
         _HELPERS[name] = env
     return _HELPERS[name]
+
+
+_SCHEMA = _helper('rig_schema')
+CORE = _SCHEMA['CORE']
+SWITCHES = _SCHEMA['SWITCHES']
 
 
 def _leaf(node):
@@ -155,9 +150,7 @@ def rgbmocap_source_pose(report):
     """Capture the explicitly prepended T-pose of a Generic RGBMoCap source FBX."""
     if len(report['joint_roots']) != 1 or not report['frame_range']:
         raise ValueError(u'请选择单人 RGBMoCap 源骨架 FBX，并包含动画。')
-    names = {'Spine1': 'Spine', 'Spine2': 'Spine1', 'Chest': 'Spine2', 'Neck2': 'Neck',
-             'LeftLeg': 'LeftUpLeg', 'RightLeg': 'RightUpLeg',
-             'LeftShin': 'LeftLeg', 'RightShin': 'RightLeg'}
+    names = _SCHEMA['SMPL_SOURCE']
     index = _by_leaf(report['joints'])
     if 'LeftUpLeg' not in index or 'RightUpLeg' not in index:
         raise ValueError(u'这不是 RGBMoCap 的通用 SMPL 身体骨架，请不要选 UE、GEM-X 或 Kimodo 导出。')

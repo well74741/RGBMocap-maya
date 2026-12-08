@@ -44,12 +44,26 @@ def run(project, fbx, screenshot=None):
         assert not any(row['id'] == job['id'] for row in queue['pending'](panel.receiver.id))
         source = panel.source
         lo, hi = source['frames']
+        assert panel.source_sampler is not None and abs(panel.preview_frame - lo) < 1e-5
+        time_before = cmds.currentTime(q=True)
+        nodes_before = set(cmds.ls(uuid=True) or [])
+        panel.clip.seekRequested.emit(hi)
+        assert panel.preview_frame == hi and cmds.currentTime(q=True) == time_before
         panel.clip.rangeEdited.emit(lo+1.6, hi-1.6)
         assert abs(panel.first.value() - (lo+1.6)) < 1e-5
         assert abs(panel.require_source()['frames'][1] - (hi-1.6)) < 1e-5
         panel.first.setValue(lo+1.4)
         assert abs(panel.require_source()['frames'][0] - (lo+1.4)) < 1e-5
         assert panel.source['frames'] == (lo, hi)
+        panel.seek(panel.first.value())
+        panel.toggle_preview()
+        wait = QtCore.QEventLoop()
+        QtCore.QTimer.singleShot(100, wait.quit)
+        (getattr(wait, 'exec', None) or wait.exec_)()
+        assert panel.preview_frame > panel.first.value()
+        panel.stop_preview()
+        assert cmds.currentTime(q=True) == time_before
+        assert set(cmds.ls(uuid=True) or []) == nodes_before
 
         # Create only test-owned controls with neutral offsets. Do not open a rig asset.
         for title, shift in (('ConnectDemoA', 0.), ('ConnectDemoB', 300.)):
@@ -72,6 +86,8 @@ def run(project, fbx, screenshot=None):
         assert 'ConnectDemoB' in panel.destination.text()
         assert 'BaseAnimation' in panel.destination.text()
         assert panel.apply_button.isEnabled()
+        assert panel.target_sampler is not None
+        assert 'Hips' in panel.target_sampler.pose()
 
         # Verify the Replace confirmation displays the context and cancel does not write keys.
         panel.mode.setCurrentIndex(2)
@@ -108,8 +124,10 @@ def run(project, fbx, screenshot=None):
         panel.mode.setCurrentIndex(1)
         QtWidgets.QApplication.processEvents()
         if screenshot:
+            panel.scroll.ensureWidgetVisible(panel.preview_block, 0, 0)
+            QtWidgets.QApplication.processEvents()
             assert panel.grab().save(screenshot)
-        print('PASS: Maya Qt dock reload, explicit inbox import, receipt, trim wiring, role choice and safe confirmation')
+        print('PASS: dock reload, explicit inbox import, independent playback, target preview, trim wiring and safe confirmation')
     finally:
         panel.confirm_write = confirm
         for node in test_nodes:

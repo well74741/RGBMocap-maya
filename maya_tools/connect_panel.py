@@ -126,6 +126,14 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.jobs = []
         self.report = None
         self.source = None
+        self.source_sampler = None
+        self.target_sampler = None
+        self.preview_frame = None
+        self.preview_adapters = api['_load_sibling']('scene_preview')
+        self.preview_clock = QtCore.QElapsedTimer()
+        self.preview_timer = QtCore.QTimer(self)
+        self.preview_timer.setInterval(40)
+        self.preview_timer.timeout.connect(self.tick_preview)
         self.profiles = getattr(cmds, '_rgbmocap_target_profiles', None)
         if self.profiles is None:
             self.profiles = {}
@@ -133,11 +141,12 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.poll)
-        self._build(api['_load_sibling']('clip_range')['ClipRangeBar'])
+        load = api['_load_sibling']
+        self._build(load('clip_range')['ClipRangeBar'], load('rig_preview')['RigPreview'])
         self.refresh_targets()
         self.update_duration()
 
-    def _build(self, clip_class):
+    def _build(self, clip_class, rig_class):
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(7)
@@ -148,7 +157,7 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.receive_status.setObjectName('connectStatus')
         outer.addWidget(self.receive_status)
 
-        scroll = QtWidgets.QScrollArea()
+        scroll = self.scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         body = QtWidgets.QWidget()
@@ -182,15 +191,42 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.target.currentIndexChanged.connect(self.refresh_target_status)
         box.addWidget(self.target)
         row = QtWidgets.QHBoxLayout()
-        row.addWidget(_button('使用视口选中角色', self.use_selection), 1)
-        row.addWidget(_button('刷新角色', self.refresh_targets))
+        row.addWidget(_button('使用选中角色', self.use_selection), 1)
+        row.addWidget(_button('刷新', self.refresh_targets))
+        self.focus_button = _button('在 Maya 聚焦', self.focus_target)
+        self.focus_button.setToolTip('仅在 Maya 默认透视图里聚焦实际角色，不改变镜头相机。')
+        row.addWidget(self.focus_button)
         box.addLayout(row)
         self.target_status = _label('', True)
         box.addWidget(self.target_status)
+        self.preview_block = QtWidgets.QWidget()
+        preview_layout = QtWidgets.QVBoxLayout(self.preview_block)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(5)
+        pair = QtWidgets.QHBoxLayout()
+        self.source_view = rig_class()
+        self.target_view = rig_class(accent='#f4bc7e')
+        self.source_view.setEmptyText('导入源动作')
+        self.target_view.setEmptyText('选择 AS 角色')
+        for view, title in ((self.source_view, '源动作人偶'), (self.target_view, '目标当前姿态')):
+            column = QtWidgets.QVBoxLayout()
+            column.addWidget(_label(title, True))
+            view.setAccessibleName(title)
+            column.addWidget(view)
+            pair.addLayout(column, 1)
+        self.target_view.setToolTip('这是目标在 Maya 当前帧的骨架参照，不是未烘焙动作的试算。')
+        preview_layout.addLayout(pair)
+        transport = QtWidgets.QHBoxLayout()
+        self.play_button = _button('播放片段', self.toggle_preview)
+        self.preview_timestamp = _label('未载入动作', True)
+        transport.addWidget(self.play_button)
+        transport.addWidget(self.preview_timestamp, 1)
+        preview_layout.addLayout(transport)
         self.clip = clip_class()
-        self.clip.rangeEdited.connect(self.set_trim)
+        self.clip.rangeEdited.connect(self.edit_trim)
         self.clip.seekRequested.connect(self.seek)
-        box.addWidget(self.clip)
+        preview_layout.addWidget(self.clip)
+        box.addWidget(self.preview_block)
         grid = QtWidgets.QGridLayout()
         self.first = _spin('源动作首帧')
         self.last = _spin('源动作尾帧')
@@ -198,8 +234,8 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         for i, (name, field) in enumerate((('首帧', self.first), ('尾帧', self.last))):
             label = _label(name)
             label.setBuddy(field)
-            here = _button('用当前帧', partial(self.trim_at_current, field))
-            here.setAccessibleName('用当前帧设置' + name)
+            here = _button('用预览帧', partial(self.trim_at_current, field))
+            here.setAccessibleName('用预览帧设置' + name)
             grid.addWidget(label, i, 0)
             grid.addWidget(field, i, 1)
             grid.addWidget(here, i, 2)
@@ -212,8 +248,8 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         box.addWidget(self.range_label)
         row = QtWidgets.QHBoxLayout()
         reset = _button('恢复全段', self.reset_trim)
-        preview = _button('设置预览范围', self.preview_trim)
-        preview.setToolTip('将 Maya 播放范围设为源入点至出点，并跳到入点。')
+        preview = _button('在 Maya 预览', self.preview_trim)
+        preview.setToolTip('显式定位 Maya 时间轴，并将播放范围设为裁剪区间。面板播放不会改 Maya 时间轴。')
         self.range_actions.extend((reset, preview))
         row.addWidget(reset)
         row.addWidget(preview)
@@ -331,6 +367,7 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         if not self.alive or self.busy:
             return
         self.update_destination()
+        self.update_playhead()  # Refresh a target that was posed at the same Maya frame.
         if self.receiver is None:
             return
         try:
@@ -413,7 +450,32 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         except Exception as exc:
             message = self.text(exc)
         self.target_status.setText(message)
+        self.refresh_target_preview()
         self.update_destination()
+
+    def refresh_target_preview(self):
+        self.target_sampler = None
+        self.target_view.setPose({})
+        self.target_view.setEmptyText('选择 AS 角色')
+        try:
+            row = self.active_target()
+        except Exception:
+            return
+        try:
+            self.target_sampler = self.preview_adapters['TargetPreview'](row, self.engine)
+            self.target_view.setToolTip(self.target_sampler.label + '；不是未烘焙动作的试算。')
+            self.update_playhead()
+        except Exception as exc:
+            self.target_view.setEmptyText('未能读取目标姿态')
+            self.target_view.setToolTip(self.text(exc))
+
+    def focus_target(self):
+        try:
+            if self.target_sampler is None:
+                raise ValueError('请先选择能预览的目标角色。')
+            self.target_sampler.focus_in_maya()
+        except Exception as exc:
+            self.output('无法聚焦角色：' + self.text(exc))
 
     def update_destination(self):
         index = self.target.currentIndex() - 1
@@ -514,6 +576,12 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.output('接收失败：' + self.text(exc))
 
     def clear_trim(self):
+        self.stop_preview()
+        self.preview_frame = None
+        self.source_sampler = None
+        self.source_view.setPose({})
+        self.source_view.setEmptyText('导入源动作')
+        self.preview_timestamp.setText('未载入动作')
         self.clip.clear()
         for field in (self.first, self.last):
             blocked = field.blockSignals(True)
@@ -538,21 +606,30 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 field.setRange(first, last)
                 field.blockSignals(blocked)
             self.set_trim(first, last)
-            self.update_playhead()
             self.output(self.api['_source_text'](self.report) + '\n参考帧已识别，拖动蓝色手柄设置动作首尾。',
                         '源动作已就绪，尚未写入角色。')
         except Exception as exc:
             self.source = None
             self.clear_trim()
             self.output('参考帧检查失败：' + self.text(exc))
+            return
+        try:
+            self.source_sampler = self.preview_adapters['SourcePreview'](self.source, self.engine)
+            self.set_preview_frame(first)
+            self.update_playhead()
+            self.scroll.ensureWidgetVisible(self.preview_block, 4, 4)
+        except Exception as exc:
+            self.source_view.setEmptyText('人偶预览不可用')
+            self.output('人偶预览初始化失败：' + self.text(exc))
+        self.refresh_buttons()
 
     def field_changed(self, field, value):
         if not self.source:
             return
         if field is self.first:
-            self.set_trim(min(value, self.last.value()), self.last.value())
+            self.edit_trim(min(value, self.last.value()), self.last.value())
         else:
-            self.set_trim(self.first.value(), max(value, self.first.value()))
+            self.edit_trim(self.first.value(), max(value, self.first.value()))
 
     def set_trim(self, first, last):
         if not self.source:
@@ -565,20 +642,89 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.clip.setSelection(self.first.value(), self.last.value())
         self.update_duration()
 
+    def edit_trim(self, first, last):
+        if self.source is None or self.busy:
+            return
+        old_first = self.first.value()
+        self.set_trim(first, last)
+        self.seek(first if abs(first - old_first) > 1e-5 else last)
+
     def trim_at_current(self, field):
-        self.field_changed(field, cmds.currentTime(q=True))
+        if self.preview_frame is not None:
+            self.field_changed(field, self.preview_frame)
 
     def reset_trim(self):
         if self.source:
+            self.stop_preview()
             self.set_trim(*self.source['frames'])
 
     def update_playhead(self):
-        if self.alive and self.source is not None and not self.busy:
-            self.clip.setPlayhead(cmds.currentTime(q=True))
+        # Maya playback/pose changes update the target reference only. The
+        # panel's source cursor is deliberately independent of the scene.
+        if not self.alive or self.busy or self.target_sampler is None:
+            return
+        try:
+            self.target_view.setPose(self.target_sampler.pose())
+        except Exception as exc:
+            self.target_view.setPose({})
+            self.target_view.setEmptyText('请刷新目标角色')
+            self.target_view.setToolTip(self.text(exc))
+
+    def set_preview_frame(self, frame):
+        if self.source is None or self.source_sampler is None:
+            return False
+        first, last = self.source['frames']
+        frame = min(last, max(first, frame))
+        try:
+            self.source_view.setPose(self.source_sampler.pose(frame))
+            self.preview_frame = frame
+            self.clip.setPlayhead(frame)
+            self.preview_timestamp.setText('源帧 {0:.3f}  ·  {1:.2f} 秒'.format(frame, (frame-first)/self.source['fps']))
+            return True
+        except Exception as exc:
+            self.stop_preview()
+            self.preview_frame = None
+            self.source_view.setPose({})
+            self.source_view.setEmptyText('无法预览该帧')
+            self.clip.setPlayhead(None)
+            self.preview_timestamp.setText('预览不可用')
+            self.output('预览读取失败：' + self.text(exc))
+            return False
 
     def seek(self, frame):
-        if self.source is not None and not self.busy:
-            cmds.currentTime(frame)
+        if self.alive and not self.busy:
+            self.stop_preview()
+            self.set_preview_frame(frame)
+
+    def toggle_preview(self):
+        if self.preview_timer.isActive():
+            self.stop_preview()
+            return
+        if self.busy or self.source_sampler is None:
+            return
+        first, last = self.first.value(), self.last.value()
+        position = self.preview_frame
+        if position is None or not first <= position < last:
+            position = first
+        if not self.set_preview_frame(position) or position >= last:
+            return
+        self.preview_origin = position
+        self.preview_clock.start()
+        self.preview_timer.start()
+        self.play_button.setText('暂停预览')
+
+    def tick_preview(self):
+        if not self.alive or not self.isVisible() or self.busy or self.source is None:
+            self.stop_preview()
+            return
+        last = self.last.value()
+        position = self.preview_origin + self.preview_clock.elapsed()/1000.0 * self.source['fps']
+        if not self.set_preview_frame(min(last, position)) or position >= last:
+            self.stop_preview()
+
+    def stop_preview(self):
+        self.preview_timer.stop()
+        self.play_button.setText('播放片段')
 
     def require_source(self):
         if self.source is None:
@@ -589,6 +735,7 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         try:
             first, last = self.require_source()['frames']
             cmds.playbackOptions(minTime=first, maxTime=last)
+            cmds.currentTime(first, edit=True)
             self.seek(first)
         except Exception as exc:
             self.output('无法设置预览范围：' + self.text(exc))
@@ -610,6 +757,8 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.receive_button.setEnabled(not self.busy and self.inbox.currentItem() is not None)
         self.local_button.setEnabled(not self.busy and bool(self.fbx_path.text().strip()))
         ready = self.source is not None and not self.busy
+        self.play_button.setEnabled(ready and self.source_sampler is not None)
+        self.focus_button.setEnabled(not self.busy and self.target_sampler is not None)
         for widget in self.range_actions:
             widget.setEnabled(ready)
         self.clip.setEnabled(ready)
@@ -635,6 +784,7 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
     def perform_bake(self):
         if self.busy:
             return
+        self.stop_preview()
         try:
             row = self.active_target()
             source = self.require_source()
@@ -663,6 +813,11 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.update_playhead()
             self.update_destination()
 
+    def hideEvent(self, event):
+        if self.alive:
+            self.stop_preview()
+        super(ConnectPanel, self).hideEvent(event)
+
     def dockCloseEventTriggered(self):
         self.cleanup()
 
@@ -676,8 +831,9 @@ class ConnectPanel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.alive = False
         try:
             self.timer.stop()
+            self.preview_timer.stop()
         except RuntimeError:
-            pass  # The parent workspace may have destroyed the QTimer already.
+            pass  # The parent workspace may have destroyed the QTimers already.
         try:
             if self.receiver is not None:
                 self.receiver.close()
