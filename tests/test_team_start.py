@@ -1,0 +1,91 @@
+"""Windows smoke tests for the combined launcher route (no installs/downloads)."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'tools/team_start.ps1'
+
+
+@unittest.skipUnless(os.name == 'nt' and shutil.which('powershell.exe'), 'Requires Windows PowerShell')
+class TeamStartTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='rgbmocap-route-')
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.share = self.root / '共享 模拟'
+        self.data = self.root / 'local seat'
+        self.share.mkdir()
+
+    def file(self, name, text='fixture'):
+        path = self.share / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='ascii')
+        return path
+
+    def run_script(self, script=SCRIPT, *params):
+        env = {**os.environ, 'HTTP_PROXY': 'http://127.0.0.1:1', 'HTTPS_PROXY': 'http://127.0.0.1:1'}
+        return subprocess.run(['powershell.exe', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                               '-File', str(script), '-DistributionRoot', str(self.share),
+                               '-LocalDataRoot', str(self.data), *params], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, timeout=30)
+
+    def plan(self, route):
+        run = self.run_script(SCRIPT, '-PlanOnly')
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertIn(f'Team RGB MoCap route: {route}'.encode(), run.stdout)
+
+    def test_program_only_goes_to_explicit_online_entry(self):
+        self.file('payload/source.zip')
+        self.plan('online')
+        self.assertFalse(self.data.exists())  # planning has no local side effects
+
+    def test_complete_offline_layout_is_preferred_on_clean_pc(self):
+        for f in ('release.json', 'source.zip', 'seed/offline-seed.json'):
+            self.file('payload/' + f)
+        self.plan('offline')
+        self.assertFalse(self.data.exists())
+
+    def test_remembers_existing_online_install_when_offline_kit_arrives(self):
+        for name in ('release.json', 'source.zip', 'seed/offline-seed.json'):
+            self.file('payload/' + name)
+        (self.data/'RGBMoCapTeamOnlineGVHMR/app').mkdir(parents=True)
+        self.plan('online')
+
+    def test_existing_offline_app_path_even_if_unmanaged_does_not_fall_back(self):
+        root = self.data/'RGBMoCapTeam'
+        root.mkdir(parents=True)
+        (root/'app').write_text('unmanaged', encoding='ascii')
+        (self.data/'RGBMoCapTeamOnlineGVHMR/app').mkdir(parents=True)
+        self.plan('offline')
+
+    def test_offline_child_failure_does_not_call_online_child(self):
+        for f in ('release.json', 'source.zip', 'seed/offline-seed.json'):
+            self.file('payload/' + f)
+        source = self.file('tools/team_start.ps1', SCRIPT.read_text('ascii'))
+        self.file('tools/team_desktop.ps1',
+                  'param($DistributionRoot,$LocalRoot,[switch]$PrepareOnly)\n'
+                  'Write-Host "offline stub called $PrepareOnly"\nexit 7\n')
+        self.file('tools/team_gvhmr_online.ps1', 'Write-Host "online stub called"\nexit 0\n')
+        result = self.run_script(source, '-PrepareOnly')
+        self.assertEqual(result.returncode, 7, result.stdout)
+        self.assertIn(b'offline stub called True', result.stdout)
+        self.assertNotIn(b'online stub called', result.stdout)
+
+    def test_dispatches_explicit_online_child_when_no_offline_payload(self):
+        source = self.file('tools/team_start.ps1', SCRIPT.read_text('ascii'))
+        self.file('tools/team_desktop.ps1', 'Write-Host "offline stub called"\nexit 8\n')
+        self.file('tools/team_gvhmr_online.ps1',
+                  'param($DistributionRoot,$LocalRoot,[switch]$PrepareOnly)\n'
+                  'Write-Host "online stub called $LocalRoot"\nexit 0\n')
+        result = self.run_script(source, '-PrepareOnly')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(b'online stub called', result.stdout)
+        self.assertIn(b'RGBMoCapTeamOnlineGVHMR', result.stdout)
+        self.assertNotIn(b'offline stub called', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
