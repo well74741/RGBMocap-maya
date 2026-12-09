@@ -25,7 +25,7 @@ scope["show"]()
 3. 选择接收的 Maya 实例。列表显示 Maya 版本／进程信息、实例 ID 和场景文件名。多开 Maya 时务必选对实例。软件自动将这一个片段导出为通用、Maya 兼容、T-pose、包含前置 T 姿势参考帧的 FBX，然后放入本机队列，不重新推理。
 4. 先把 Maya 播放头放到准备写入的起始帧，再选中收到的动作，点 **导入所选动作**。导入后在 Maya 视口看简模，选目标并裁剪，再应用到动画层。收到动作本身不会自动导入或烘焙。
 
-目前支持通用 SMPL 身体源动作，不接收原生 GEM-X／ViDiHand2 或已选中的导入角色动作。发送过程中取消、导出失败或接收器过期时不会报告成功。消息“已提交到 Maya”仅表示队列已发布，并不意味着 Maya 已导入或完成重定向。
+支持通用 SMPL 身体源动作，以及由新版 RGBMoCap 导出的通用、Maya 兼容、带前置 T 姿势的 GEM-X Native77 身体源动作。后者需使用新版 Maya Connect，不接受任意 SOMA／Kimodo 或 ViDiHand2 文件，也不接收已选中的导入角色动作。消息“已提交到 Maya”只表示队列已发布；仍须确认导入是否成功，再应用到目标动画层。
 
 通信只通过当前用户的 `%LOCALAPPDATA%/RGBMoCapMayaConnect` 目录交换 FBX 和 JSON，无 TCP 监听端口、无远程脚本执行。Maya 2020 的 Python 2.7 与 RGBMoCap 的 Python 3 环境保持分离。每个面板实例独立路由，关闭／失去心跳后不再接收新发送；完成文件保留在本地供核对，不自动删除。每个接收器最多保留 256 个动作，满时需归档本地队列或重开接收器。
 
@@ -62,7 +62,7 @@ scope["show"]()
 
 ## 仍可导入已有 FBX
 
-本地 FBX 也能用，不必通过 Connect。RGBMoCap 导出时选 **通用 / Blender → FBX 兼容模式 (Maya) → T-pose**，开启「在动作前添加 T 姿势」。展开 Maya 面板的 **高级选项**，选择文件并勾选「本地 FBX 含前置 T 姿势参考帧」，再点「导入本地 FBX」。不要选 UE5、GEM-X、Kimodo 或已重定向目标角色的 FBX。
+本地 FBX 也能用，不必通过 Connect。RGBMoCap 导出通用 SMPL 或 GEM-X Native77 时选 **通用 / Blender → FBX 兼容模式 (Maya) → T-pose**，开启「在动作前添加 T 姿势」。展开 Maya 面板的 **高级选项**，选择文件并勾选「本地 FBX 含前置 T 姿势参考帧」，再点「导入本地 FBX」。不要选 UE5、Kimodo、ViDiHand2 或已重定向目标角色的 FBX。Native77 只重定向身体控制器，不写手指或面部。
 
 ## 本机动作库
 

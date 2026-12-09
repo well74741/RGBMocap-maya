@@ -1,0 +1,346 @@
+#requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+
+# Release engineering: embed the independently approved SHA-256 in this trusted
+# launcher before distribution. Do not calculate the pin from a member's ZIP or
+# trust a checksum file next to it. Empty is intentionally not a release.
+$approvedSourceSha256 = ''
+$distribution = Split-Path -Parent $PSScriptRoot
+
+# Exact public GEM-X allowlist. The official workflow listing can include RIFE.
+$models = [ordered]@{
+    gemx_pose = 'gemx/body_s240000.ckpt'
+    gemx_observations = 'gemx/vitpose.pth'
+    gemx_motion = 'gemx/motion_native77_e774_s292175.ckpt'
+    gemx_stats = 'gemx/motion_stats_raw.npz'
+    gemx_soma_neutral = 'gemx/SOMA_neutral.npz'
+    gemx_soma_rig = 'gemx/SOMA_template_rig.usda'
+    gemx_soma_transforms = 'gemx/SOMA_procedural_transforms.json'
+    gemx_soma_correctives = 'gemx/correctives_model.pt'
+    gemx_detector = 'gemx/yolox_humanart.onnx'
+}
+$requiredSource = @('install.cmd', 'RGBMoCap.cmd', 'Setup_GEMX.cmd', 'launch_source.py', 'cli_boot.py',
+    'tools/git_bootstrap.ps1', 'tools/git_managed_install.py', 'tools/setup_gemx.py', 'tools/source_launch.py',
+    'installer/runtime-lock.json', 'installer/gemx-runtime-lock.json', 'installer/gemx-models.json',
+    'installer/verify_gemx.py', 'mocap/gemx_runtime.py', 'mocap/cli_tools.py')
+
+# Adapted from team_desktop.ps1. Do not load that script: it has a separate entry point and state.
+function Get-PlainItem([string]$Path, [bool]$Directory, [switch]$Optional) {
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        if ($Optional) { return }
+        throw "Missing required path: $Path"
+    }
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.PSIsContainer -ne $Directory) {
+        throw "Unexpected path type or redirected path: $Path"
+    }
+    return $item
+}
+
+function Confirm-DirectoryPath([string]$Path) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    if ($parent) {
+        Confirm-DirectoryPath $parent
+        $null = Get-PlainItem $Path $true -Optional
+    }
+}
+
+function Write-NewJson([string]$Path, $Value) {
+    $temp = "$Path.$([Guid]::NewGuid().ToString('N').Substring(0, 8)).tmp"
+    $file = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Value -Compress))
+            $file.Write($bytes, 0, $bytes.Length)
+            $file.Flush($true)
+        } finally { $file.Dispose() }
+        [IO.File]::Move($temp, $Path) # Never replace another file.
+    } finally { [IO.File]::Delete($temp) }
+}
+
+function Test-Stamp([string]$Path, [string]$Kind) {
+    $item = Get-PlainItem $Path $false -Optional
+    if (!$item) { return $false }
+    if ($item.Length -gt 4096) { throw "Invalid Team GEM-X record: $Path" }
+    $record = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($record.schema -isnot [int] -or $record.schema -ne 1 -or $record.kind -cne $Kind -or
+        $record.operator_sid -cne $operatorSid -or $record.source_sha256 -ine $approvedSourceSha256) {
+        throw "Team GEM-X record does not match this operator and approved release: $Path. Existing app and data were preserved."
+    }
+    return $true
+}
+
+function Write-Stamp([string]$Path, [string]$Kind) {
+    Write-NewJson $Path @{schema=1; kind=$Kind; operator_sid=$operatorSid; source_sha256=$approvedSourceSha256.ToLowerInvariant()}
+}
+
+function Expand-ApprovedSource([IO.Stream]$InputFile, [string]$Stage) {
+    Add-Type -AssemblyName System.IO.Compression
+    $archive = [IO.Compression.ZipArchive]::new($InputFile, [IO.Compression.ZipArchiveMode]::Read, $true)
+    try {
+        if ($archive.Entries.Count -gt 20000) { throw 'source.zip contains too many entries.' }
+        $seen = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+        $total = 0L
+        $buffer = New-Object byte[] 65536
+        foreach ($entry in $archive.Entries) {
+            $raw = $entry.FullName
+            $dir = $raw.EndsWith('/')
+            $name = if ($dir) { $raw.Substring(0, $raw.Length - 1) } else { $raw }
+            if (($name -cne 'RGBMoCap' -or !$dir) -and !$name.StartsWith('RGBMoCap/', [StringComparison]::Ordinal)) {
+                throw 'source.zip must contain only the RGBMoCap/ source directory.'
+            }
+            foreach ($part in $name.Split('/')) {
+                if (!$part -or $part -match '[\\<>:"|?*\x00-\x1f]|[. ]$|~[0-9]+(?:\.|$)' -or
+                    $part -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\xB9\xB2\xB3]) *(\.|$)') {
+                    throw 'Unsafe path in source.zip.'
+                }
+            }
+            if ($name -match '^RGBMoCap/(?:\.git|\.setup|\.cache|runtime(?:_[^/]+)?|config|cache|models|projects|character_scenes|model-inputs|SETUP_RECEIPT\.json|\.rgbmocap-team[^/]*)(?:/|$)') {
+                throw 'source.zip must not contain installed runtimes, models, settings or user data.'
+            }
+            $mode = ($entry.ExternalAttributes -shr 16) -band 0xf000
+            if (($entry.ExternalAttributes -band 0x400) -or ($mode -ne 0 -and
+                $mode -ne $(if ($dir) { 0x4000 } else { 0x8000 }))) { throw 'Unexpected link or special entry in source.zip.' }
+            $total += $entry.Length
+            if (($dir -and $entry.Length -ne 0) -or $total -gt 2GB) { throw 'Invalid or oversized source.zip.' }
+
+            $parent = $name
+            $explicit = $true
+            while ($parent) {
+                $isDir = $dir -or !$explicit
+                if ($seen.ContainsKey($parent)) {
+                    $previous = $seen[$parent]
+                    if ($previous.Name -cne $parent -or $previous.Directory -ne $isDir -or ($explicit -and $previous.Explicit)) {
+                        throw 'source.zip contains conflicting or duplicate paths.'
+                    }
+                    if ($explicit) { $previous.Explicit = $true }
+                } else { $seen.Add($parent, @{Name=$parent; Directory=$isDir; Explicit=$explicit}) }
+                $parent = [IO.Path]::GetDirectoryName($parent).Replace('\', '/')
+                $explicit = $false
+            }
+            $target = [IO.Path]::GetFullPath((Join-Path $Stage $name))
+            if (!$target.StartsWith($Stage + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Source path escapes staging.' }
+            if ($target.Length -ge 260 -or [IO.Path]::GetDirectoryName($target).Length -ge 248) {
+                throw 'The local source staging path is too long. Ask the maintainer for help; no Windows settings were changed.'
+            }
+            if ($dir) { $null = [IO.Directory]::CreateDirectory($target); continue }
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            $output = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                $inputStream = $entry.Open()
+                try {
+                    $left = $entry.Length
+                    while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                        $left -= $count
+                        if ($left -lt 0) { throw 'source.zip entry exceeds its declared length.' }
+                        $output.Write($buffer, 0, $count)
+                    }
+                    if ($left -ne 0) { throw 'Truncated entry in source.zip.' }
+                } finally { $inputStream.Dispose() }
+            } finally { $output.Dispose() }
+        }
+        foreach ($relative in $requiredSource) {
+            $name = 'RGBMoCap/' + $relative
+            if (!$seen.ContainsKey($name) -or $seen[$name].Directory -or $seen[$name].Name -cne $name) {
+                throw "source.zip is missing $name."
+            }
+        }
+    } finally { $archive.Dispose() }
+}
+
+function Confirm-ModelManifest([string]$StagedApp) {
+    # A change to the pinned model catalog must be reviewed before publishing a new launcher.
+    $manifest = Get-Content -LiteralPath (Join-Path $StagedApp 'installer/gemx-models.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (@($manifest.models).Count -ne $models.Count) { throw 'Unexpected GEM-X model manifest; ask the maintainer to review this release.' }
+    foreach ($key in $models.Keys) {
+        $rows = @($manifest.models | Where-Object { $_.key -ceq $key })
+        if ($rows.Count -ne 1 -or $rows[0].relative -cne $models[$key] -or
+            $rows[0].expected_sha256 -notmatch '\A[0-9a-f]{64}\z' -or $rows[0].download_url -notmatch '^https://') {
+            throw "Unexpected GEM-X model contract for $key; ask the maintainer to review this release."
+        }
+    }
+}
+
+function Install-ApprovedSource {
+    $payload = Join-Path $distribution 'gemx-payload'
+    $null = Get-PlainItem $payload $true
+    $zipPath = Join-Path $payload 'source.zip'
+    $null = Get-PlainItem $zipPath $false
+    $zip = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $stage = $null
+    try {
+        if ($zip.Length -gt 2GB -or (Get-FileHash -InputStream $zip -Algorithm SHA256).Hash -ine $approvedSourceSha256) {
+            throw 'Maintainer source.zip does not match the approved SHA-256 or exceeds the size limit. Nothing was installed.'
+        }
+        $zip.Position = 0
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $localRoot ('.s' + [Guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
+        Expand-ApprovedSource $zip $stage
+        $stagedApp = Join-Path $stage 'RGBMoCap'
+        Confirm-ModelManifest $stagedApp
+        Write-Stamp (Join-Path $stagedApp '.rgbmocap-team-gemx-owner.json') 'team-gemx-owner'
+        [IO.Directory]::Move($stagedApp, $app)
+    } finally {
+        $zip.Dispose()
+        if ($stage) { [IO.Directory]::Delete($stage, $true) }
+    }
+}
+
+function Confirm-GemxTerms {
+    Write-Host 'Team GEM-X is the opt-in online installation. Close RGB MoCap before proceeding.'
+    Write-Host 'Allow at least 32.4 GiB free for the base installer, in addition to GEM-X setup headroom and models (12 GiB temporary, about 7.11 GiB models).'
+    Write-Host 'GEM-X requires a Turing or newer NVIDIA GPU and R580-series or newer driver.'
+    Write-Host 'Review the same GEM-X source and weights, SOMA-X and detector terms as Setup_GEMX.cmd:'
+    Write-Host 'https://github.com/NVlabs/GEM-X/blob/4aef1452e5df171deff4f293c08e643eb450981e/LICENSE'
+    Write-Host 'https://huggingface.co/nvidia/GEM-X'
+    Write-Host 'https://huggingface.co/nvidia/SOMA-X'
+    Write-Host 'https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose'
+    if ([Console]::IsInputRedirected) { throw 'Open Start_Team_GEMX.cmd interactively to review the terms; redirected consent is not accepted.' }
+    if ((Read-Host 'After reviewing, type YES to continue with this online installation') -ine 'YES') {
+        throw 'Operator did not confirm review. No online installation was started.'
+    }
+}
+
+function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
+    $start.WorkingDirectory = $app
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $Capture.IsPresent
+    if ($Capture) { $start.StandardOutputEncoding = [Text.Encoding]::UTF8 }
+    $start.EnvironmentVariables['TEMP'] = $tempDir
+    $start.EnvironmentVariables['TMP'] = $tempDir
+    $start.EnvironmentVariables.Remove('ERRORLEVEL')
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $output = if ($Capture) { $process.StandardOutput.ReadToEnd() }
+        $process.WaitForExit()
+        return @{Code=$process.ExitCode; Out=$output}
+    } finally { $process.Dispose() }
+}
+
+function Invoke-AppBatch([string]$Name, [string]$Arguments = '') {
+    $null = Get-PlainItem (Join-Path $app $Name) $false
+    # Fixed command tokens only, with a local working directory (no CALL or path re-parsing).
+    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments").Code
+}
+
+function Invoke-ModelCli([string]$Arguments) {
+    $null = Get-PlainItem (Join-Path $app 'cli_boot.py') $false
+    $run = Invoke-AppProcess $python "-I -X utf8 -u -B cli_boot.py models $Arguments --json" -Capture
+    try { $result = $run.Out | ConvertFrom-Json } catch { $result = $null }
+    if ($run.Code -ne 0 -or $result.schema_version -isnot [int] -or $result.schema_version -ne 1 -or
+        $result.ok -isnot [bool] -or !$result.ok) {
+        $detail = if ($result.error) { $result.error } else { 'invalid result (exit ' + $run.Code + ')' }
+        throw "Model CLI ($Arguments) failed: $detail"
+    }
+    return $result
+}
+
+function Get-MissingGemxModels {
+    $status = Invoke-ModelCli 'list --workflow gemx'
+    foreach ($key in $models.Keys) {
+        $rows = @($status.models | Where-Object { $_.key -ceq $key })
+        if ($rows.Count -ne 1 -or $rows[0].ready -isnot [bool] -or
+            $rows[0].automatically_downloadable -isnot [bool] -or !$rows[0].automatically_downloadable) {
+            throw "Invalid GEM-X model status for $key. Ask the maintainer to check this release."
+        }
+        if (!$rows[0].ready) { $key }
+    }
+}
+
+$lock = $null
+try {
+    if ($approvedSourceSha256 -notmatch '\A[0-9a-fA-F]{64}\z') {
+        throw 'No maintainer-approved source ZIP SHA-256 is pinned in this launcher. Ask the maintainer for an approved Team GEM-X release.'
+    }
+    if ($env:LOCALAPPDATA -notmatch '^[a-z]:[\\/]' -or $env:LOCALAPPDATA -match '^W:|["*?]') {
+        throw 'LOCALAPPDATA must be on a writable local fixed disk (never W:).'
+    }
+    $localRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'))
+    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($localRoot)).DriveType -ne [IO.DriveType]::Fixed -or $localRoot.Length -gt 75) {
+        throw 'Team GEM-X needs a short LOCALAPPDATA path on a writable local fixed disk.'
+    }
+    if (($distribution.TrimEnd('\') + '\').StartsWith($localRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Keep the Team GEM-X distribution outside the installed local app directory.'
+    }
+    $operatorSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Confirm-DirectoryPath $localRoot
+    $null = [IO.Directory]::CreateDirectory($localRoot)
+    $lockPath = Join-Path $localRoot '.team-gemx.lock'
+    $null = Get-PlainItem $lockPath $false -Optional
+    try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+    catch [IO.IOException] { throw 'Another Team GEM-X session may be running. Close it and retry.' }
+
+    $app = Join-Path $localRoot 'app'
+    $owner = Join-Path $app '.rgbmocap-team-gemx-owner.json'
+    if (!(Get-PlainItem $app $true -Optional)) { Install-ApprovedSource }
+    if (!(Test-Stamp $owner 'team-gemx-owner')) { throw "Not a Team GEM-X-managed app: $app. Existing files were preserved." }
+    $terms = Join-Path $app '.rgbmocap-team-gemx-terms.json'
+    $ready = Join-Path $app '.rgbmocap-team-gemx-ready.json'
+    $tempDir = Join-Path $localRoot 'tmp'
+    $null = Get-PlainItem $tempDir $true -Optional
+    $null = [IO.Directory]::CreateDirectory($tempDir)
+    foreach ($relative in @('.setup', 'runtime', 'runtime_exmr', 'runtime_gemx', 'config', 'models', 'models/gemx',
+            'cache', 'cache/gemx-downloads', 'projects', 'character_scenes')) {
+        $null = Get-PlainItem (Join-Path $app $relative) $true -Optional
+    }
+    $python = Join-Path $app 'runtime/python.exe'
+    $termsReviewed = Test-Stamp $terms 'team-gemx-terms'
+    if (!(Test-Stamp $ready 'team-gemx-ready')) {
+        if (!$termsReviewed) {
+            Confirm-GemxTerms
+            Write-Stamp $terms 'team-gemx-terms'
+        }
+        $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
+        $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
+        if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
+            Write-Host 'Installing the base runtime with the official online installer...'
+            $code = Invoke-AppBatch 'install.cmd' '--verify-all'
+            if ($code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
+                throw "Official install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun this launcher."
+            }
+        }
+
+        $runtimeCheck = '-I -X utf8 -B -c "import os, sys; sys.path.insert(0, os.getcwd()); from mocap.gemx_runtime import configuration; configuration()"'
+        $runtime = Get-PlainItem (Join-Path $app '.setup/gemx-runtime.json') $false -Optional
+        if (!$runtime -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
+            # Official Setup_GEMX.cmd calls this same verified installer after its Y/N gate.
+            $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
+            $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'
+            if ($setup.Code -ne 0 -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
+                throw "Official GEM-X setup did not complete (exit $($setup.Code)). Check $app\.setup\logs\gemx-*.log and rerun this launcher."
+            }
+        }
+
+        $missing = @(Get-MissingGemxModels)
+        foreach ($key in $models.Keys) {
+            $target = Join-Path $app ('models/' + $models[$key])
+            $file = Get-PlainItem $target $false -Optional
+            $receipt = Get-PlainItem ($target + '.receipt.json') $false -Optional
+            if (($file -or $receipt) -and $key -cin $missing) {
+                throw "Existing GEM-X file or receipt is not ready and will not be replaced: $target. Verify/import it with the official Model Manager, or move it aside yourself and retry."
+            }
+        }
+        foreach ($key in $missing) {
+            Write-Host "Downloading public GEM-X model: $key"
+            $result = Invoke-ModelCli "download $key"
+            if ($result.key -cne $key) { throw "Model CLI did not confirm download of $key." }
+        }
+        if ($missing.Count -and @(Get-MissingGemxModels).Count) { throw 'Not all nine GEM-X models passed readiness checks. Rerun this launcher.' }
+
+        if (!(Get-PlainItem (Join-Path $app 'config/local.json') $false -Optional)) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $app 'config'))
+            Write-NewJson (Join-Path $app 'config/local.json') @{motion_model='gemx'}
+        }
+        Write-Stamp $ready 'team-gemx-ready'
+    } elseif (!$termsReviewed) {
+        throw 'The local completion record has no matching operator terms review. Ask the maintainer; no downloads were attempted.'
+    }
+    # Once provisioned, defer to the normal launcher; do not consult the ZIP or run a downloader.
+    $null = Get-PlainItem $python $false
+    exit (Invoke-AppBatch 'RGBMoCap.cmd')
+} catch {
+    Write-Host ('Team GEM-X: ' + $_.Exception.Message) -ForegroundColor Red
+    exit 1
+} finally {
+    if ($lock) { $lock.Dispose() }
+}

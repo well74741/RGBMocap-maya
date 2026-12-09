@@ -48,20 +48,38 @@ def _metadata(path):
 def _selection(window):
     if window.selected_character() is not None:
         raise ValueError('Maya Connect 只发送源动作，请先取消选择角色。')
-    if window.model_choice.currentData() in ('gemx', 'vidihand2'):
-        raise ValueError('暂不支持原生 GEM-X / SOMA 或 ViDiHand 动作，请选择通用身体源动作。')
+    shown_model = window.model_choice.currentData()
+    if shown_model == 'vidihand2':
+        raise ValueError('暂不支持 ViDiHand 动作，请选择通用身体源动作。')
     if window.project is None:
         raise ValueError('请先选择一个已准备预览的源动作片段。')
     project, kind = Path(window.project), window.active_result
     state, _ = _metadata(project / 'project.json')
-    if state.get('pipeline', {}).get('model') in ('gemx', 'vidihand2'):
-        raise ValueError('暂不支持原生 GEM-X / SOMA 或 ViDiHand 动作。')
+    model = state.get('pipeline', {}).get('model')
+    if model == 'vidihand2':
+        raise ValueError('暂不支持 ViDiHand 动作。')
+    if (shown_model == 'gemx') != (model == 'gemx'):
+        raise ValueError('GEM-X 预览与当前动作模型不一致，请先载入相应动作。')
     source = window.current_export()
     if source is None:
         raise ValueError('当前片段不可导出。请先保存接触编辑、应用校正或准备预览；不会重新推理。')
-    metadata_path = project / (kind + '_mixamo.json')
-    data, stamp = _metadata(metadata_path)
-    fps = connect_queue._fps(data.get('fps'))
+    if model == 'gemx':
+        from .gemx_result import FPS, RECEIPT
+        from .gemx_correct import KIND, RECORD
+        if kind not in ('initial', KIND):
+            raise ValueError('只可发送已准备的 GEM-X 原始或校正动作。')
+        metadata_path = project / (RECEIPT if kind == 'initial' else RECORD)
+        if Path(source).absolute() != metadata_path.absolute():
+            raise ValueError('GEM-X 动作回执不匹配，请重新载入动作。')
+        data, _ = _metadata(project / RECEIPT)
+        fps = connect_queue._fps(data.get('fps'))
+        if data.get('skeleton') != 'soma-native77' or fps != FPS or state.get('fps') != FPS:
+            raise ValueError('GEM-X 动作不是有效的 SOMA Native77 来源。')
+        stamp = _stamp(metadata_path)
+    else:
+        metadata_path = project / (kind + '_mixamo.json')
+        data, stamp = _metadata(metadata_path)
+        fps = connect_queue._fps(data.get('fps'))
     label = str(window.export_person_name(project)).strip() or 'RGBMoCap'
     # Filename/path is never used as an identifier. The receiver sees only this
     # short local display label, not a project/scene manifest.

@@ -317,6 +317,8 @@ class ConnectPanel(QtWidgets.QWidget):
         path_row.addWidget(_button('浏览…', self.browse))
         box.addLayout(path_row)
         self.reference = QtWidgets.QCheckBox('本地 FBX 含前置 T 姿势参考帧')
+        self.reference.setToolTip('仅用于 RGBMoCap 通用 / Blender 的单人 SMPL 或 GEM-X SOMA Native77 身体 FBX。'
+                                  '请使用 Maya 兼容模式、T-pose，并开启「在动作前添加 T 姿势」。')
         self.reference.toggled.connect(self.analyze_source)
         box.addWidget(self.reference)
         self.local_button = _button('导入本地 FBX', self.import_local)

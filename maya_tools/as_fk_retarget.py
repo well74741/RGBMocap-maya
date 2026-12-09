@@ -30,6 +30,35 @@ CORE = _SCHEMA['CORE']
 SWITCHES = _SCHEMA['SWITCHES']
 
 
+def _native77_parents():
+    # GEM-X drops the SOMA-X Root before Generic export; match the remaining
+    # SOMA77 topology, including joints that will never be previewed or baked.
+    parents = {'Hips': None}
+
+    def add_chain(parent, names):
+        for name in names:
+            parents[name] = parent
+            parent = name
+
+    add_chain('Hips', ('Spine1', 'Spine2', 'Chest', 'Neck1', 'Neck2', 'Head'))
+    parents.update(HeadEnd='Head', Jaw='Head', LeftEye='Head', RightEye='Head')
+    for side in ('Left', 'Right'):
+        add_chain('Chest', (side + stem for stem in ('Shoulder', 'Arm', 'ForeArm', 'Hand')))
+        add_chain('Hips', (side + stem for stem in ('Leg', 'Shin', 'Foot', 'ToeBase', 'ToeEnd')))
+        for digit in ('Thumb', 'Index', 'Middle', 'Ring', 'Pinky'):
+            stem = side + 'Hand' + digit
+            count = 3 if digit == 'Thumb' else 4
+            add_chain(side + 'Hand', [stem + str(i) for i in range(1, count + 1)] + [stem + 'End'])
+    return parents
+
+
+_NATIVE77 = _native77_parents()
+# Both the direct writer and the compatibility pass may add display-only tips.
+_NATIVE_TIPS = {name + '_end': name for name in set(_NATIVE77) - set(_NATIVE77.values())}
+_NATIVE_SIGNATURE_ERROR = u'不是受支持的 RGBMoCap 单人通用身体 FBX（SMPL 或 GEM-X SOMA Native77）。'
+_NATIVE_REFERENCE_ERROR = u'无法验证 GEM-X 前置 T 姿势。请选通用 / Blender、Maya 兼容模式、T-pose，并开启「在动作前添加 T 姿势」。'
+
+
 def _leaf(node):
     return node.rsplit('|', 1)[-1].lstrip(':')
 
@@ -147,35 +176,141 @@ def source_pose(report, import_fbx):
                 frames=report['frame_range'], fps=report['scene_fps'], up=cmds.upAxis(q=True, axis=True))
 
 
+def _native77_body(report, index):
+    """Require the full Generic SOMA skeleton, but expose only canonical body roles."""
+    leaves = set(index)
+    native_names = set(_NATIVE77)
+    if (not native_names <= leaves or leaves - native_names - set(_NATIVE_TIPS) or
+            any(len(nodes) != 1 for nodes in index.values())):
+        raise ValueError(_NATIVE_SIGNATURE_ERROR)
+    nodes = {name: paths[0] for name, paths in index.items()}
+    parents = _NATIVE77.copy()
+    parents.update(_NATIVE_TIPS)
+    namespace = report['namespace']
+    for name, path in nodes.items():
+        parent = parents[name]
+        if (_leaf(path).rpartition(':')[0] != namespace or
+                (parent and path.rpartition('|')[0] != nodes[parent])):
+            raise ValueError(_NATIVE_SIGNATURE_ERROR)
+    hips = nodes['Hips']
+    if hips != report['joint_roots'][0]:
+        raise ValueError(_NATIVE_SIGNATURE_ERROR)
+    # Generic exports contain the armature and its joints. Maya 2020 can
+    # render the armature Null as a locator. Our static forward wrapper may
+    # also be present above them when Connect analyzes the imported report.
+    allowed = set(nodes.values())
+    branch = hips
+    while branch.rpartition('|')[0]:
+        parent = branch.rpartition('|')[0]
+        if _leaf(parent).rpartition(':')[0] != namespace or cmds.nodeType(parent) != 'transform':
+            raise ValueError(_NATIVE_SIGNATURE_ERROR)
+        if branch == hips:
+            allowed.update(cmds.listRelatives(parent, shapes=True, type='locator', fullPath=True) or [])
+        allowed.add(parent)
+        branch = parent
+    imported = set(cmds.ls(':' + namespace + ':*', dagObjects=True, long=True) or [])
+    if imported != allowed or set(cmds.listRelatives(branch, allDescendents=True, fullPath=True) or []) != allowed - {branch}:
+        raise ValueError(_NATIVE_SIGNATURE_ERROR)
+    return {name: nodes[name] for name, _, _ in CORE}
+
+
+def _key_times(node, attributes):
+    return sorted(set(cmds.keyframe(node, q=True, attribute=attributes, timeChange=True) or []))
+
+
+def _native77_reference_times(report, source, times):
+    """Check the 30-fps Generic take in the scene's (possibly fractional) frames."""
+    first, last = report['frame_range']
+    step = report['scene_fps'] / 30.
+    if (abs(times[-1] - last) > 1e-4 or
+            any(abs(t - (first + i*step)) > 1e-4 for i, t in enumerate(times)) or
+            _key_times(source['Hips'], POS) != times or
+            any(_key_times(source[n], ROT) != times for n in source if n != 'Hips')):
+        raise ValueError(_NATIVE_REFERENCE_ERROR)
+
+
+def _native77_t_pose(pos, up, heading, arms):
+    # Horizontal is not enough: reject forward-reaching and inward-folded
+    # arms and a tilted/crouched reference. Work in the detected side axis so
+    # both pre-normalization and post-wrapper captures use the same check.
+    side = om.MVector(heading[0], heading[1], heading[2])
+    torso = pos['Chest'] - pos['Hips']
+    if torso.length() < 1e-5 or torso.normal() * up < 0.90:
+        return False
+    for (arm, fore, hand), sign in zip(arms, (1., -1.)):
+        # rest_pose='t' makes each upper arm horizontal in the writer.
+        if abs((pos[fore] - pos[arm]).normal() * up) > 0.10:
+            return False
+        for a, b in ((arm, fore), (fore, hand)):
+            if (pos[b] - pos[a]).normal() * side * sign < 0.88:
+                return False
+        stem = 'Left' if sign > 0. else 'Right'
+        for a, b in (('Leg', 'Shin'), ('Shin', 'Foot')):
+            bone = pos[stem+a] - pos[stem+b]
+            if bone.length() < 1e-5 or bone.normal() * up < 0.85:
+                return False
+    return True
+
+
 def rgbmocap_source_pose(report):
-    """Capture the explicitly prepended T-pose of a Generic RGBMoCap source FBX."""
+    """Capture the caller-declared prepended T-pose of a Generic RGBMoCap source FBX."""
     if len(report['joint_roots']) != 1 or not report['frame_range']:
         raise ValueError(u'请选择单人 RGBMoCap 源骨架 FBX，并包含动画。')
-    names = _SCHEMA['SMPL_SOURCE']
     index = _by_leaf(report['joints'])
-    if 'LeftUpLeg' not in index or 'RightUpLeg' not in index:
-        raise ValueError(u'这不是 RGBMoCap 的通用 SMPL 身体骨架，请不要选 UE、GEM-X 或 Kimodo 导出。')
-    source = {name: _one(index, names.get(name, name), required) for name, _, required in CORE}
-    source = {name: node for name, node in source.items() if node}
+    native = 'Neck1' in index and ('LeftShin' in index or 'RightShin' in index)
+    # Reports contain absolute DAG paths, even if the caller has enabled
+    # relative namespace lookup for a target. Leave legacy SMPL lookup alone.
+    relative = native and cmds.namespace(q=True, relativeNames=True)
+    if relative:
+        cmds.namespace(relativeNames=False)
+    try:
+        return _rgbmocap_source_pose(report, index, native)
+    finally:
+        if relative:
+            cmds.namespace(relativeNames=True)
+
+
+def _rgbmocap_source_pose(report, index, native):
+    if native:
+        source = _native77_body(report, index)
+    elif 'LeftUpLeg' in index and 'RightUpLeg' in index:
+        names = _SCHEMA['SMPL_SOURCE']
+        source = {name: _one(index, names.get(name, name), required) for name, _, required in CORE}
+        source = {name: node for name, node in source.items() if node}
+    else:
+        raise ValueError(_NATIVE_SIGNATURE_ERROR)
     if source['Hips'] != report['joint_roots'][0]:
         raise ValueError(u'源骨架需要以 Hips 为根。')
     first, last = report['frame_range']
-    times = sorted(set(cmds.keyframe(source['Hips'], q=True, attribute=ROT, timeChange=True) or []))
+    times = _key_times(source['Hips'], ROT)
     if len(times) < 2 or abs(times[0] - first) > 1e-4 or times[1] - first <= 1e-4:
         raise ValueError(u'无法识别参考帧与动作的分界。请导出通用 FBX，并开启「在动作前添加 T 姿势」。')
+    if native:
+        _native77_reference_times(report, source, times)
     old_time = cmds.currentTime(q=True)
     try:
         cmds.currentTime(first, edit=True)
         pos, axes = _positions_and_axes(source)
+        if native:
+            # The writer prepends the bind pose at the first motion frame's
+            # pelvis position. The compatibility pass doesn't retain a flag
+            # proving prepending, so combine this check with the declaration.
+            cmds.currentTime(times[1], edit=True)
+            if (_position(_dag(source['Hips'])) - pos['Hips']).length() > 0.02:  # internal cm
+                raise ValueError(_NATIVE_REFERENCE_ERROR)
     finally:
         cmds.currentTime(old_time, edit=True)
     up = _up()
     arms = [('LeftArm', 'LeftForeArm', 'LeftHand'), ('RightArm', 'RightForeArm', 'RightHand')]
     if not _pose_is_neutral(pos, arms[0], arms[1], up):
-        raise ValueError(u'源 FBX 首帧不是近似 T 姿势。请重新导出并开启「在动作前添加 T 姿势」。')
+        raise ValueError(_NATIVE_REFERENCE_ERROR if native else
+                         u'源 FBX 首帧不是近似 T 姿势。请重新导出并开启「在动作前添加 T 姿势」。')
+    heading = _heading(pos['LeftArm'], pos['RightArm'], up)
+    if native and not _native77_t_pose(pos, up, heading, arms):
+        raise ValueError(_NATIVE_REFERENCE_ERROR)
     return dict(nodes=source, guid={node: _guid(node) for node in source.values()}, pos=pos, axes=axes,
-                heading=_heading(pos['LeftArm'], pos['RightArm'], up), frames=(times[1], last),
-                fps=report['scene_fps'], up=report['scene_up'], reference_frame=first)
+                heading=heading, frames=(times[1], last), fps=report['scene_fps'],
+                up=report['scene_up'], reference_frame=first)
 
 
 def target_candidates():

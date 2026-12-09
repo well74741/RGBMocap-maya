@@ -566,6 +566,46 @@ class SenderTests(unittest.TestCase):
         self.assertIn('尚未确认导入', self.window.status.text())
         self.assertFalse(operation.target.exists())
 
+    def use_native77(self, kind='initial'):
+        self.window.model_choice.currentData = lambda: 'gemx'
+        self.window.active_result = kind
+        write_json(str(self.project / 'project.json'), {'pipeline': {'model': 'gemx'}, 'fps': 30})
+        original = self.project / 'soma-result.json'
+        write_json(str(original), {'version': 1, 'fps': 30, 'skeleton': 'soma-native77'})
+        self.source = original if kind == 'initial' else self.project / 'soma-correction.json'
+        if self.source != original:
+            write_json(str(self.source), {'version': 1, 'generation': 'original'})
+
+    def test_send_native77_uses_the_existing_compatible_t_pose_export(self):
+        self.use_native77()
+        operation = self.start()
+        files, options = self.window.calls[0]
+        self.assertEqual(files[0][2], self.project / 'soma-result.json')
+        self.assertTrue(options['fbx_compatibility'])
+        self.assertTrue(options['prepend_tpose'])
+        self.assertEqual(options['fbx_rest_pose'], 't')
+        self.assertEqual(options['fbx_profile'], 'generic')
+        self.export(operation)
+        jobs = queue.pending(self.receiver.id)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]['fps'], 30)
+
+    def test_native77_correction_receipt_must_stay_current(self):
+        self.use_native77('corrected_initial')
+        operation = self.start()
+        write_json(str(self.source), {'version': 1, 'generation': 'replacement'})
+        self.export(operation)
+        self.assertEqual(queue.pending(self.receiver.id), [])
+        self.assertIn('元数据', self.window.status.text())
+
+    def test_native77_rejects_wrong_export_receipt(self):
+        self.use_native77()
+        self.source = self.project / 'different.fbx'
+        self.source.write_bytes(b'unrelated')
+        self.window.send_to_maya()
+        self.assertEqual(self.window.calls, [])
+        self.assertIn('回执', self.window.status.text())
+
     def test_failed_or_cancelled_export_never_delivers_even_with_output(self):
         operation = self.start()
         self.export(operation, code=1)
