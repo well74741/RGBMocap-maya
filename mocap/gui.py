@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 
 from .models import MODELS_LIST, import_body_model, missing, ready
 from .paths import ROOT, PROJECTS, worker_command
+from .install_profile import GVHMR_BODY, installed_profile
+from .project_workspace import BODY_RESULTS, require_body_project
 from .video import select_preview
 from .viewer import VideoView, MotionView
 from .playback import playback_frame, PlaybackTimerResolution
@@ -66,6 +68,13 @@ STAGES.update(flow_camera='估算场景相机／VGGT-Omega', flow_features='提�
 STAGES.update(exmr_preprocess='ExMR 身体、手脚关键点',exmr_features='ExMR 身体和手部特征',exmr='重建动作／ExMR')
 
 STAGES.update(flow_batch='处理 FlowHMR 动作',exmr_batch='处理 ExMR 动作',gvhmr_batch='GVHMR 多人物',features='GVHMR 图像观测')
+
+BODY_JOB_STAGES = frozenset({
+    'diagnose', 'prepare', 'track', 'people', 'person', 'features', 'gvhmr', 'gvhmr_batch',
+    'correct', 'export', 'mesh', 'rig', 'download', 'import_model', 'save_project',
+    'save_fbx', 'copy_bvh', 'save_blend', 'stream_reference',
+})
+
 
 class ModelDownloadDialog(QDialog):
     """Readable, selectable provider instructions with bounded scrolling."""
@@ -151,9 +160,10 @@ class ModelsDialog(QDialog):
         super().__init__(window)
         from .model_manager import model_consumers, workflow_catalog, workflow_name
         self.window = window
-        self.catalog = workflow_catalog()
+        self.body_only = getattr(window, 'body_only', False)
+        self.catalog = workflow_catalog(body_only=self.body_only)
         self.consumers = model_consumers(self.catalog)
-        self.setWindowTitle('模型管理器')
+        self.setWindowTitle('模型管理器 | gvhmr-body' if self.body_only else '模型管理器')
         self.resize(1130, min(645, max(420, self.screen().availableGeometry().height() - 80)))
         layout = QVBoxLayout(self)
         self.tab_bar = QTabBar()
@@ -297,7 +307,7 @@ class ModelsDialog(QDialog):
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
         from .sam31_runtime import SUPPORTED
-        if key in SUPPORTED:
+        if key in SUPPORTED and not self.body_only:
             note = QLabel('SAM 3.1 为可选组件。使用前请关闭 RGB MoCap 并运行 Setup_SAM31.cmd。')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
@@ -333,6 +343,8 @@ class ModelsDialog(QDialog):
         all_files = []
         rows = []
         for model in installed_models():
+            if self.body_only and not self.consumers[model.key]:
+                continue
             files = self.inspect_model_files(model)
             all_files.extend(files)
             consumers = self.consumers[model.key]
@@ -609,7 +621,8 @@ from .maya_connect_ui import MayaConnectWorkspace
 class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
     def __init__(self, video: Path | None = None):
         super().__init__()
-        self.setWindowTitle('RGB MoCap | 动作工作台')
+        self.body_only = installed_profile() == GVHMR_BODY
+        self.set_workspace_title()
         self.setMinimumSize(1100, 700)
         available = self.screen().availableGeometry()
         self.resize(min(ui_px(1440), max(self.minimumWidth(), available.width() - 16)),
@@ -623,7 +636,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self._workspace_camera=None
         self.init_people()
         self.init_objects()
-        self.active_result = "corrected_footmr_refined"
+        self.active_result = "corrected_initial" if self.body_only else "corrected_footmr_refined"
         self.info = None
         self.source_offset = 0.0
         self.source_end = 0.0
@@ -701,10 +714,19 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         if video:
             self.load_video(video)
 
+    def set_workspace_title(self, name='动作工作台'):
+        edition = ' | gvhmr-body' if self.body_only else ''
+        self.setWindowTitle(f'RGB MoCap{edition} | {name}')
+
+    def gvhmr_refinements(self):
+        if self.body_only or self.model_choice.currentData() != 'gvhmr':
+            return False, False, False
+        return self.htd_refine.isChecked(), self.footmr_refine.isChecked(), self.handflow_refine.isChecked()
+
     @read_only_checks
     def update_readiness(self):
         self.export_preview_action.setEnabled(self.preview_export_available())
-        self.track_face.setEnabled(not self.busy and not self.contact_saving)
+        self.track_face.setEnabled(not self.body_only and not self.busy and not self.contact_saving)
         cache = getattr(self, '_face_playback', None)
         self.update_neutral_face_controls(cache.archive if cache else None)
         if getattr(self,'_readiness_depth',0):
@@ -718,7 +740,8 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         tool = MOTION_TOOLS[self.model_choice.currentData()]
         self.compute_mode.setEnabled(not self.busy)
         self.resource_safety.setEnabled(not self.busy)
-        stages = tool.stages(self.htd_refine.isChecked(), self.footmr_refine.isChecked(), handflow=self.handflow_refine.isChecked())
+        htd, foot, hand = self.gvhmr_refinements()
+        stages = tool.stages(htd, foot, handflow=hand)
         from .models import STAGE_REQUIREMENTS, BY_KEY
         required = {key for stage in stages for key in STAGE_REQUIREMENTS.get(stage, ())}
         if self.flow_hamer.isChecked():
@@ -754,10 +777,10 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             button.setEnabled(not self.busy)
         self.cancel_button.setEnabled(self.busy)
         self.check_system_action.setEnabled(not self.busy)
-        self.model_choice.setEnabled(not self.busy and not self.contact_saving)
-        self.htd_refine.setEnabled(not self.busy)
-        self.footmr_refine.setEnabled(not self.busy)
-        self.handflow_refine.setEnabled(not self.busy)
+        self.model_choice.setEnabled(not self.body_only and not self.busy and not self.contact_saving)
+        self.htd_refine.setEnabled(not self.body_only and not self.busy)
+        self.footmr_refine.setEnabled(not self.body_only and not self.busy)
+        self.handflow_refine.setEnabled(not self.body_only and not self.busy)
         self.motion_correction.setEnabled(not self.busy)
         self.correction_controls.setEnabled(not self.busy and self.motion_correction.isChecked())
         flat=self.correction_mode.currentData()=='flat'
@@ -807,12 +830,15 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self.exmr_smoothing.setEnabled(not self.busy)
         self.flowhmr_background.setEnabled(not self.busy)
         self.exmr_background.setEnabled(not self.busy)
-        self.analyze_button.setVisible(tool.key=='gvhmr')
+        self.analyze_button.setVisible(tool.key=='gvhmr' and not self.body_only)
         self.sync_correction_floor_preview()
         self.sync_mamma_controls()
         self.sync_prompthmr_controls()
         self.sync_gemx_controls()
         self.sync_first_person_controls()
+        if self.body_only:
+            self.track_face.hide()
+            self.face_overlay.hide()
         for control in (*self.clip_edit_controls, self.reset_trim_button):
             control.setEnabled(self.slider.trim_enabled)
         if hasattr(self,'camera_tools'):self.camera_tools.sync()
@@ -844,7 +870,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             self.switch_workspace_model(tool.key)
             return
         previous=getattr(self,'_selected_tool','gvhmr')
-        choices=getattr(self,'_tool_refinement',{'gvhmr':(True,True,True,True)})
+        choices=getattr(self,'_tool_refinement',{'gvhmr':(not self.body_only,not self.body_only,True,not self.body_only)})
         if previous!=tool.key:
             if previous=='gvhmr':choices['gvhmr']=(self.htd_refine.isChecked(),self.footmr_refine.isChecked(),self.motion_correction.isChecked(),self.handflow_refine.isChecked())
             else:choices[previous]=(False,False,self.motion_correction.isChecked(),False)
@@ -869,12 +895,11 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
                 self.model_pages.setCurrentIndex(index)
                 break
         self.model_pages.setVisible(tool.key not in ('gvhmr', 'gemx'))
-        self.htd_refine.setVisible(bool(tool.refinement))
-        self.refine_description.setVisible(bool(tool.refinement))
-        self.footmr_refine.setVisible(tool.key == "gvhmr")
-        self.handflow_refine.setVisible(tool.key == "gvhmr")
-        self.footmr_description.setVisible(tool.key == "gvhmr")
-        if not tool.refinement:
+        show_refinements = bool(tool.refinement) and not self.body_only
+        for control in (self.htd_refine, self.refine_description, self.footmr_refine,
+                        self.handflow_refine, self.footmr_description):
+            control.setVisible(show_refinements)
+        if not show_refinements:
             self.refine_preview_note.hide()
         self.models_group.setTitle(tool.label+' 模型文件')
         self.correction_group.show()
@@ -888,10 +913,9 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
 
     def selected_result(self, correction=None):
         if self.model_choice.currentData()=="vidihand2":return "initial"
-        gvhmr=self.model_choice.currentData()=='gvhmr'
-        return result_kind(gvhmr and self.htd_refine.isChecked(),gvhmr and self.footmr_refine.isChecked(),
-            self.motion_correction.isChecked() if correction is None else correction,
-            handflow=gvhmr and self.handflow_refine.isChecked())
+        refine, foot, hand = self.gvhmr_refinements()
+        return result_kind(refine, foot, self.motion_correction.isChecked() if correction is None else correction,
+                           handflow=hand)
 
     def refinement_changed(self, enabled):
         self.set_active_result(self.selected_result())
@@ -958,6 +982,8 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
 
     def set_active_result(self, kind):
         """Select the cached preview and sync the HTD option without inference."""
+        if self.body_only and kind not in BODY_RESULTS:
+            raise ValueError(f'gvhmr-body 版不支持动作结果 {kind}。')
         htd, foot = result_options(kind)
         self.active_result = kind
         self.handflow_refine.blockSignals(True)
@@ -1005,16 +1031,16 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             self._rife_source_fps = 0
             self.set_motion_fps('default')
             self.rife_interpolation.setChecked(False)
-            self.setWindowTitle('RGB MoCap | 动作工作台')
+            self.set_workspace_title()
             self.restore_workflow_options({})
             self.camera_tools.restore_background({})
             self.handflow_refine.blockSignals(True)
-            self.handflow_refine.setChecked(self.model_choice.currentData()=='gvhmr')
+            self.handflow_refine.setChecked(not self.body_only and self.model_choice.currentData()=='gvhmr')
             self.handflow_refine.blockSignals(False)
-            self._tool_refinement={'gvhmr':(True,True,True,True)}
+            self._tool_refinement={'gvhmr':(not self.body_only,not self.body_only,True,not self.body_only)}
             for option in (self.htd_refine, self.footmr_refine, self.motion_correction):
                 option.blockSignals(True)
-                option.setChecked(True)
+                option.setChecked(not self.body_only or option is self.motion_correction)
                 option.blockSignals(False)
             self.active_result = self.selected_result()
             self.restore_correction_options({})
@@ -1081,8 +1107,10 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         if is_workspace(project):return self.open_workspace(project)
         from .project_storage import project_to_open, source_video
         try:
+            if self.body_only:
+                require_body_project(project)
             project, workspace = project_to_open(project)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, KeyError) as error:
             self.status.setText('无法打开项目：'+str(error));return False
         from .motion_tools import require_supported_project, UnsupportedMotionTool
         try:
@@ -1117,7 +1145,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self.workspace_project_loaded(project,manifest)
         from .project_storage import storage_root
         saved_root=storage_root(project,manifest)
-        self.setWindowTitle('RGB MoCap | '+(saved_root.name if saved_root else '动作工作台'))
+        self.set_workspace_title(saved_root.name if saved_root else '动作工作台')
         pipeline = manifest.get("pipeline", {})
         self._restore_arm_lengths_for=None
         if pipeline.get("model")=="vidihand2" and not keep_current_options:
@@ -1159,14 +1187,14 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             result = pending_result
             saved_selection = True
         self.handflow_refine.blockSignals(True)
-        self.handflow_refine.setChecked(has_handflow(result) if has_motion or saved_selection else pipeline.get('model','gvhmr')=='gvhmr')
+        self.handflow_refine.setChecked(not self.body_only and (has_handflow(result) if has_motion or saved_selection else pipeline.get('model','gvhmr')=='gvhmr'))
         self.handflow_refine.blockSignals(False)
         self.htd_refine.blockSignals(True)
-        self.htd_refine.setChecked(result_options(result)[0] if has_motion or saved_selection else True)
+        self.htd_refine.setChecked(not self.body_only and (result_options(result)[0] if has_motion or saved_selection else True))
         self.htd_refine.blockSignals(False)
         self.footmr_refine.blockSignals(True)
         # Existing projects keep their saved selection; new reconstructions default all on.
-        self.footmr_refine.setChecked(result_options(result)[1] if has_motion or saved_selection else True)
+        self.footmr_refine.setChecked(not self.body_only and (result_options(result)[1] if has_motion or saved_selection else True))
         self.footmr_refine.blockSignals(False)
         self.motion_correction.blockSignals(True)
         self.motion_correction.setChecked(result.startswith('corrected_') if has_motion or saved_selection else True)
@@ -1416,6 +1444,9 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         super().hideEvent(event)
 
     def input_jobs(self, stages, result=None, *, people_options=None):
+        if self.body_only and (set(stages) - BODY_JOB_STAGES or result not in (None, *BODY_RESULTS)):
+            self.status.setText('此任务需要完整版，不适用于 gvhmr-body 版。')
+            return
         if MOTION_TOOLS[self.model_choice.currentData()].input_setup_only:
             self.status.setText('目前可设置 MAMMA 相机输入，尚不能执行重建。')
             return
@@ -1456,6 +1487,17 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             from .project_storage import storage_root
             if storage_root(self.project) is not None:
                 workspace = self.project
+        if self.body_only:
+            try:
+                if workspace is None:
+                    # Do not implicitly reuse a full-edition workspace for this video.
+                    from .storage import project_key
+                    key = project_key(self.video_path, 0, self.info['duration'])
+                    workspace = PROJECTS / f'{self.video_path.stem}_{key}_gvhmr-body_project'
+                require_body_project(workspace)
+            except (OSError, ValueError, KeyError) as error:
+                self.status.setText('无法准备视频：'+str(error))
+                return
         from .workflow_jobs import video_jobs
         correction = self.selected_correction_options() if result and result.startswith('corrected_') else None
         self.start_jobs(video_jobs(self.video_path, first, end, self.model_choice.currentData(), stages,
@@ -1482,11 +1524,9 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             path=self.people_root/'project.json';state=json.loads(path.read_text(encoding='utf-8'))
             state['flow_options']={**state.get('flow_options',{}),**self.selected_flow_options()}
             atomic_json(path,state)
-        refine = bool(tool.refinement) and self.htd_refine.isChecked()
-        foot = tool.key=='gvhmr' and self.footmr_refine.isChecked()
+        refine, foot, hand = self.gvhmr_refinements()
         correction=self.motion_correction.isChecked()
         if correction:self.save_correction_options()
-        hand=tool.key=='gvhmr' and self.handflow_refine.isChecked()
         self.input_jobs(tool.stages(refine, foot,correction,handflow=hand), result=result_kind(refine, foot,correction,handflow=hand))
 
     def save_correction_options(self):
@@ -1653,6 +1693,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
 
     def remember_model_pick(self,index):
         # Code changes the selector with signals blocked, so this is a user pick; skip it if select_model refused it.
+        if getattr(self, 'body_only', False):return
         model=self.model_choice.itemData(index)
         if model!=self.model_choice.currentData():return
         from .local_choices import remember_model
@@ -1663,6 +1704,9 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         if self.busy:
             return
         jobs=list(jobs)
+        if self.body_only and any(stage not in BODY_JOB_STAGES for stage, _ in jobs):
+            self.status.setText('此任务需要完整版，不适用于 gvhmr-body 版。')
+            return
         from .resource_safety import message
         self._job_resource_safety=self.resource_safety.isChecked()
         self.log.append(message(self._job_resource_safety))
@@ -1977,7 +2021,10 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         elif kind == "prepared":
             self._task_preparing=False
             self._task_manifests={}
-            self.project = Path(event["project"])
+            prepared = Path(event['project'])
+            if self.body_only:
+                require_body_project(prepared)
+            self.project = prepared
             from .project_storage import storage_root
             saved_root=storage_root(self.project)
             from .project_workspace import is_workspace

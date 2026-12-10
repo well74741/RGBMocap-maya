@@ -1,10 +1,18 @@
 # Windows 团队双击启动（GVHMR 单人身体）
 
-成员只双击 `启动RGBMoCap.cmd`。入口会先走已有团队安装；新电脑若有完整的离线包结构，则调用严格离线安装；否则进入清楚标明联网的 GVHMR 首装。**离线安装失败时不会改走联网。** 单独的 `离线安装RGBMoCap.cmd` 始终只用离线，适用于不能连接外网的电脑。
+成员只双击 `启动RGBMoCap.cmd`。入口先启动或继续原有团队安装；新电脑若有完整的离线包结构，则调用严格离线安装；否则优先进入已发布的 **GVHMR 身体精简版**联网首装（未发布精简程序包时才用原来的完整版联网首装）。**离线安装失败时不会改走联网。** `离线安装RGBMoCap.cmd` 始终只用离线。
 
 联网首装需要使用者阅读适用条款并确认一次。随后自动安装运行环境，从官方渠道下载并校验 YOLOv8x、GVHMR、HMR2 和 ViTPose。SMPL-X 不代注册或下载：已有本人获准的 `SMPLX_NEUTRAL.npz` 会后台导入；还没预置时，使用者取得后选择一次文件即可。就绪后直接打开带身体配置的桌面端，后续双击不重装、不重复下载和导入。不需要手装 Python 或改系统策略。
 
-共享目录只用于分发。离线安装在 `%LOCALAPPDATA%\RGBMoCapTeam\app`，联网首装在 `%LOCALAPPDATA%\RGBMoCapTeamOnlineGVHMR\app`；已有完整版、项目、模型、缓存和设置不会被覆盖。已有团队安装仍按原版本启动，换共享包不会强制升级本机安装。建议预留约 **50 GiB** 本机空间（视频与项目另计）；公司应用或联网限制仍由 IT 管理。
+共享目录只用于分发。精简版安装在 `%LOCALAPPDATA%\RGBMoCapTeamGVHMRBody\app`。原先离线版的 `%LOCALAPPDATA%\RGBMoCapTeam\app` 和完整版联网安装的 `%LOCALAPPDATA%\RGBMoCapTeamOnlineGVHMR\app` 保持不变；不会转换、搬移或覆盖上一版的运行环境、项目、模型或设置。公司应用或联网限制仍由 IT 管理。
+
+## GVHMR 身体精简版减掉了什么
+
+`install.cmd --profile gvhmr-body` 只为新目录安装官方锁中已有的 `shared`、`gui` 两组；不装 ExMR、FlowHMR、HTD、HandFlow 的运行时或 Python 3.12，也不准备可选相机支持。固定远程 Python 轮子从 **7.50 GB 降到 3.68 GB**，少 **3.82 GB（约 51%）**。这是依赖轮子体积，不是整体下载量。仍保留 FFmpeg、Blender 的 Maya 兼容导出、基础模型和原 GVHMR 推理；五个基础模型约 **5.3 GiB**，不会因为精简安装消失。身体版首次安装需为运行环境预留 **24 GiB**，另计模型、视频和工作数据。
+
+精简版用于单人全身重建与身体重定向，不是完整版的无损功能替代。默认关闭不在本版本范围的增强项，不能打开需其他引擎或相应增强运行时的已保存项目。普通 `install.cmd` 仍安装完整版。不要在既有安装目录切换 profile。
+
+维护者从已验收版本制作 `payload/body-source.zip`（ZIP 中只有一个 `RGBMoCap/` 顶层源码目录），并且只在可信发布副本 `tools/team_gvhmr_body.ps1` 填入 **Git 修订号和独立校验过的 SHA-256**。保留原 `payload/source.zip` 和严格离线入口；不替换已安装程序。精简版首次联网仍必须由操作者同意。
 
 ## 发布入口和固定程序包
 

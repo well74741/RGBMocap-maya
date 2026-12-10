@@ -14,11 +14,23 @@
     is still required on first setup. Supply your own authorized SMPLX_NEUTRAL.npz locally.
 #>
 [CmdletBinding()]
-param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly)
+param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
+      [switch]$BodyEdition, [string]$ReleaseRevision, [string]$ReleaseSha256)
 $ErrorActionPreference = 'Stop'
 
 $revision = 'b7ce9960f79711250547faba7b4c7c7a103dd0f2'
 $sourceSha = 'ffcb004214e487cb270886b089ec0f69e79e7496141875e5fce050594c6ae125'
+$sourceName = 'source.zip'
+if ($BodyEdition) {
+    # The trusted release wrapper pins these values independently. Never learn
+    # a source digest from the archive or any adjacent payload metadata.
+    if ($ReleaseRevision -cnotmatch '\A[0-9a-f]{40}\z' -or $ReleaseSha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+        throw 'The maintainer has not pinned an approved GVHMR body edition release.'
+    }
+    $revision = $ReleaseRevision
+    $sourceSha = $ReleaseSha256
+    $sourceName = 'body-source.zip'
+}
 $models = [ordered]@{
     yolo = 'yolo/yolov8x.pt'
     gvhmr = 'gvhmr/gvhmr_siga24_release.ckpt'
@@ -159,7 +171,11 @@ function Test-OnlineApproval([string]$Reply) {
 
 function Confirm-OnlineSetup {
     Write-Host 'Team GVHMR Online: initial setup WILL use the network for the original runtime installer and four public checkpoints.'
-    Write-Host 'Allow at least 32.4 GiB for the runtime installer, plus room for models and projects.'
+    if ($BodyEdition) {
+        Write-Host 'Body edition: installs only the GVHMR + desktop runtime groups and Maya FBX support. Body checkpoints are still required.'
+    } else {
+        Write-Host 'Allow at least 32.4 GiB for the runtime installer, plus room for models and projects.'
+    }
     Write-Host 'Review the upstream terms yourself before continuing:'
     Write-Host 'GVHMR: https://github.com/zju3dv/GVHMR/blob/main/LICENSE'
     Write-Host 'GVHMR checkpoints: https://github.com/zju3dv/GVHMR/blob/main/docs/INSTALL.md'
@@ -245,7 +261,7 @@ function Install-PinnedSource {
     $payload = [IO.Path]::Combine($desktop, 'payload')
     $null = Get-PlainItem $desktop $true
     $null = Get-PlainItem $payload $true
-    $zipPath = [IO.Path]::Combine($payload, 'source.zip')
+    $zipPath = [IO.Path]::Combine($payload, $sourceName)
     $null = Get-PlainItem $zipPath $false
     Write-Host "Verifying maintainer source ($revision): $zipPath"
     $zip = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -298,9 +314,14 @@ function Test-RuntimeReady {
     foreach ($file in @('git-sync.pending', 'git-promotion.json')) {
         if (Get-PlainItem (Join-Path $app ".setup/$file") $false -Optional) { return $false }
     }
-    return [bool]((Get-PlainItem $python $false -Optional) -and
-        (Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional) -and
-        (Get-PlainItem (Join-Path $app 'SETUP_RECEIPT.json') $false -Optional))
+    $receipt = Get-PlainItem (Join-Path $app 'SETUP_RECEIPT.json') $false -Optional
+    $complete = [bool]((Get-PlainItem $python $false -Optional) -and
+        (Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional) -and $receipt)
+    if ($complete -and $BodyEdition) {
+        $state = Get-Content -LiteralPath $receipt.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        return ($state.profile -ceq 'gvhmr-body')
+    }
+    return $complete
 }
 
 function Invoke-ModelCli([string]$Arguments) {
@@ -328,7 +349,9 @@ function Get-MissingModels {
 }
 
 function Find-AuthorizedBody {
-    foreach ($root in @($LocalRoot, $offlineRoot)) {
+    $inputRoots = @($LocalRoot, $offlineRoot)
+    if ($BodyEdition) { $inputRoots += $legacyOnlineRoot }
+    foreach ($root in $inputRoots) {
         $folder = Join-Path $root 'model-inputs'
         Confirm-DirectoryPath $folder
         $item = Get-PlainItem (Join-Path $folder $bodyName) $false -Optional
@@ -371,7 +394,9 @@ try {
     if ($env:LOCALAPPDATA -notmatch '^[a-z]:[\\/]') { throw 'LOCALAPPDATA must be an absolute local path.' }
     $offlineRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam'))
     $gemxRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'))
-    if (!$LocalRoot) { $LocalRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR' }
+    $legacyOnlineRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR'))
+    $bodyOnlineRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'))
+    if (!$LocalRoot) { $LocalRoot = if ($BodyEdition) { $bodyOnlineRoot } else { $legacyOnlineRoot } }
     if ($LocalRoot -notmatch '^[a-z]:[\\/]' -or $LocalRoot -match '^W:|["*?]|~[0-9]+(?:\.|[\\/]|$)') {
         throw 'LocalRoot must be a dedicated absolute path on a local fixed disk (not W: or a short alias).'
     }
@@ -380,7 +405,8 @@ try {
     if ($LocalRoot + '\' -eq $disk -or [IO.DriveInfo]::new($disk).DriveType -ne [IO.DriveType]::Fixed) {
         throw 'LocalRoot must be a dedicated folder on a local fixed disk, not the disk root or a share.'
     }
-    foreach ($protected in @($offlineRoot, $gemxRoot, $PSScriptRoot)) {
+    $otherEdition = if ($BodyEdition) { $legacyOnlineRoot } else { $bodyOnlineRoot }
+    foreach ($protected in @($offlineRoot, $gemxRoot, $PSScriptRoot, $otherEdition)) {
         if ((Test-Inside $LocalRoot $protected) -or (Test-Inside $protected $LocalRoot)) {
             throw "Use a separate online app root; LocalRoot overlaps $protected"
         }
@@ -426,8 +452,10 @@ try {
             $null = Get-PlainItem $tempDir $true -Optional
             $null = [IO.Directory]::CreateDirectory($tempDir)
             Use-SharedSupportCache (Get-TeamDesktopRoot) $app
-            Write-Host 'Installing the original base runtime online (not downloading any body model)...'
-            $code = Invoke-AppBatch 'install.cmd' '--verify-all' $tempDir
+            $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
+            $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
+            Write-Host "Installing the $edition runtime online (not downloading any body model)..."
+            $code = Invoke-AppBatch 'install.cmd' $installArgs $tempDir
             if ($code -ne 0 -or !(Test-RuntimeReady)) {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
             }

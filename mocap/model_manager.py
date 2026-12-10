@@ -12,7 +12,12 @@ from .paths import HOME, MODELS, ROOT, UPSTREAM
 from .storage import atomic_json
 
 
-def workflow_catalog():
+def workflow_catalog(*, body_only=False):
+    if body_only:
+        from .rife_video import MODEL_KEY
+        stages = (*MOTION_TOOLS['gvhmr'].stages(), 'people')
+        return {'gvhmr': {key for stage in stages for key in STAGE_REQUIREMENTS[stage]} | {MODEL_KEY}}
+
     from .flow_hamer import MODEL_KEYS
     from .sam31_runtime import SUPPORTED
 

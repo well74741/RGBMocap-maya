@@ -66,8 +66,9 @@ def runtime_ready(model):
     return True
 
 
-def start_model():
-    """The last offline model picked in the selector, or ExMR when none is saved or its runtime is missing."""
+def start_model(*, body_only=False):
+    """Use the installation's fixed model or the last available model selected in full."""
+    if body_only:return 'gvhmr'
     from .motion_tools import MOTION_TOOLS
     model = saved(MODEL)
     tool = MOTION_TOOLS.get(model) if isinstance(model, str) else None

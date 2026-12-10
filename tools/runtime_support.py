@@ -3,6 +3,10 @@ from pathlib import Path
 import hashlib,json,os,re,subprocess,sys,zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
+FULL_PROFILE='full'
+BODY_PROFILE='gvhmr-body'
+BODY_GROUPS=('shared','gui')
+BODY_FRESH_FREE_BYTES=24*1024**3
 
 def cache_dependency_files(root):
     """Keep historical worker receipt inputs, without using them to install packages."""
@@ -25,11 +29,27 @@ def sha(path):
         for block in iter(lambda:f.read(1024**2),b''):h.update(block)
     return h.hexdigest()
 
-def prepared_lock(work):
-    work=Path(work).resolve();work.mkdir(parents=True,exist_ok=True)
+def remote_wheel_bytes(groups):
+    return sum({p['sha256']:p['bytes'] for g in groups for p in g['packages'] if p.get('url')}.values())
+
+def prepared_lock(work,*,profile=FULL_PROFILE):
     lock=json.loads((ROOT/'installer/runtime-lock.json').read_text(encoding='utf8'))
     if sha(ROOT/'mocap/runtime_registry.py')!=lock['registry_sha256']:
         raise RuntimeError('Runtime registry changed. Review the profile pins and update the source lock explicitly.')
+    if profile==BODY_PROFILE:
+        groups=[g for g in lock['groups'] if g['key'] in BODY_GROUPS]
+        if (tuple(g['key'] for g in groups)!=BODY_GROUPS
+                or [g['base'] for g in groups]!=[None,'shared']
+                or any(not g['python'].startswith('3.10.') for g in groups)):
+            raise ValueError('GVHMR body requires the pinned shared Python 3.10 runtime and its GUI overlay.')
+        # Reduce the download estimate only by the proven difference in remote
+        # wheels; leave any other download allowance unchanged.
+        lock['download_bytes']-=remote_wheel_bytes(lock['groups'])-remote_wheel_bytes(groups)
+        lock.update(groups=groups,python_versions=sorted({g['python'] for g in groups}),
+                    all_runtimes=False,fresh_free_bytes_required=BODY_FRESH_FREE_BYTES)
+    elif profile!=FULL_PROFILE:
+        raise ValueError('Unknown installation profile: '+str(profile))
+    work=Path(work).resolve();work.mkdir(parents=True,exist_ok=True)
     for name in sorted({p['bundled'] for g in lock['groups'] for p in g['packages'] if p.get('bundled')}):
         filename=Path(name).name;source=ROOT/'installer/runtime_sources'/Path(filename).stem
         if not source.is_dir():raise FileNotFoundError(source)

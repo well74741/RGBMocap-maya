@@ -55,6 +55,7 @@ DEFAULT_SETTINGS = {
     }),
 }
 PROJECT_DEFAULT_GROUPS = ('flow_options', 'exmr_options', 'prompthmr_options', 'mamma_options', 'correction')
+BODY_DEFAULT_GROUPS = ('correction', 'processing_options')
 DEFAULT_RESOURCE_MODE = 'auto'
 GVHMR_DEFAULTS = dict(htd=True, footmr=True, handflow=True)
 FLOW_DEFAULTS = dict(camera_interval=0, vggt_opt=DEFAULT_ENABLED, fast_sam=True, sam_batch4=True, sam_gpu_crop=True,
@@ -120,16 +121,20 @@ class ModelWorkspace:
 
     def restore_workspace_settings(self,settings):
         from .motion_tools import result_options,has_handflow,result_kind
-        gvhmr=self.model_choice.currentData()=='gvhmr'
+        gvhmr=not self.body_only and self.model_choice.currentData()=='gvhmr'
         kind=settings.get('result',result_kind(gvhmr,gvhmr,True,gvhmr))
+        if self.body_only and kind not in workspace.BODY_RESULTS:
+            raise ValueError(f'gvhmr-body 版不支持动作结果 {kind}。')
         for widget,value in ((self.htd_refine,result_options(kind)[0]),(self.footmr_refine,result_options(kind)[1]),
                              (self.handflow_refine,has_handflow(kind)),(self.motion_correction,kind.startswith('corrected_'))):
             widget.blockSignals(True);widget.setChecked(value);widget.blockSignals(False)
         self.restore_correction_options(settings.get('correction',{}))
-        self.restore_workflow_options(settings)
+        if not self.body_only:
+            self.restore_workflow_options(settings)
         self.active_result=self.selected_result()
-        self.restore_mamma_options(settings.get('mamma_options',{}))
-        self.restore_prompthmr_options(settings.get('prompthmr_options',{}))
+        if not self.body_only:
+            self.restore_mamma_options(settings.get('mamma_options',{}))
+            self.restore_prompthmr_options(settings.get('prompthmr_options',{}))
 
     def restore_workflow_options(self, settings):
         flow = {**FLOW_DEFAULTS, **settings.get('flow_options', {})}
@@ -157,21 +162,33 @@ class ModelWorkspace:
             return '开启' if value else '关闭'
         return None
 
+    def default_setting_fields(self):
+        return ({group: DEFAULT_SETTINGS[group] for group in BODY_DEFAULT_GROUPS}
+                if self.body_only else DEFAULT_SETTINGS)
+
     def confirm_default_settings(self, settings, *, reset):
         groups = []
-        for group, (title, fields) in DEFAULT_SETTINGS.items():
+        for group, (title, fields) in self.default_setting_fields().items():
             rows = []
             for key, (name, label) in fields.items():
                 control = getattr(self, name)
                 value = self.default_option_text(control, key, settings[group][key])
                 rows.append((label if label is not None else control.text(), value or '不可用'))
             groups.append((title, rows))
-        groups.append(('面部跟踪', [(self.track_face.text(), '开启' if settings['track_face'] else '关闭')]))
+        if not self.body_only:
+            groups.append(('面部跟踪', [(self.track_face.text(), '开启' if settings['track_face'] else '关闭')]))
         return DefaultSettingsDialog(self, groups, reset=reset).exec() == QDialog.DialogCode.Accepted
 
-    def save_default_settings(self):
-        from .resource_safety import update
+    def write_default_settings(self, value):
+        from .resource_safety import path, read_settings, update
+        if self.body_only:
+            # Preserve full-edition preferences if the installation is later upgraded.
+            saved = read_settings(path()).get(DEFAULTS)
+            kept = {key: old for key, old in saved.items() if key not in BODY_DEFAULT_GROUPS} if isinstance(saved, dict) else {}
+            value = {**kept, **(value or {})} or None
+        update({DEFAULTS: value})
 
+    def save_default_settings(self):
         settings = self.workspace_settings()
         settings['prompthmr_options']['camera'] = self.prompthmr_camera.currentData()
         if self._selected_tool == 'gvhmr':
@@ -185,12 +202,13 @@ class ModelWorkspace:
         settings['exmr_options']['refine_camera_rotation'] = camera_background['exmr']
         settings['processing_options'] = {'resource_mode': self.compute_mode.currentData()}
         value = {group: {key: settings[group][key] for key in fields}
-                 for group, (_, fields) in DEFAULT_SETTINGS.items()}
-        value['track_face'] = self.track_face.isChecked()
+                 for group, (_, fields) in self.default_setting_fields().items()}
+        if not self.body_only:
+            value['track_face'] = self.track_face.isChecked()
         if not self.confirm_default_settings(value, reset=False):
             return
         try:
-            update({DEFAULTS: value})
+            self.write_default_settings(value)
         except (OSError, ValueError) as error:
             self.status.setText('未能保存默认设置。请查看控制台。')
             self.log.append('Cannot save default settings: ' + str(error))
@@ -201,7 +219,6 @@ class ModelWorkspace:
     def reset_default_settings(self):
         from .correction_settings import correction_options
         from .prompthmr_pipeline import options as prompthmr_options
-        from .resource_safety import update
 
         built_in = dict(gvhmr_options=GVHMR_DEFAULTS,
                         flow_options={**FLOW_DEFAULTS, 'refine_camera_rotation': False},
@@ -213,7 +230,7 @@ class ModelWorkspace:
         if not self.confirm_default_settings(built_in, reset=True):
             return
         try:
-            update({DEFAULTS: None})
+            self.write_default_settings(None)
         except (OSError, ValueError) as error:
             self.status.setText('未能恢复默认设置。请查看控制台。')
             self.log.append('Cannot reset default settings: ' + str(error))
@@ -229,14 +246,14 @@ class ModelWorkspace:
         if not isinstance(start, dict):
             return None
         groups = {}
-        for group, (_, fields) in DEFAULT_SETTINGS.items():
+        for group, (_, fields) in self.default_setting_fields().items():
             values = start.get(group)
             groups[group] = {}
             if isinstance(values, dict):
                 for key, (name, _) in fields.items():
                     if key in values and self.default_option_text(getattr(self, name), key, values[key]) is not None:
                         groups[group][key] = values[key]
-        return dict(groups,track_face=start.get('track_face') is True)
+        return dict(groups,track_face=not self.body_only and start.get('track_face') is True)
 
     def with_default_groups(self, settings, model):
         defaults = self.default_groups()
@@ -244,14 +261,15 @@ class ModelWorkspace:
             return settings
         # Saved project groups and preview selections take precedence.
         settings = {**settings, **{group: defaults[group] for group in PROJECT_DEFAULT_GROUPS
-                                   if not isinstance(settings.get(group), dict)}}
-        if model == 'gvhmr' and 'result' not in settings and defaults['gvhmr_options']:
+                                   if group in defaults and not isinstance(settings.get(group), dict)}}
+        if model == 'gvhmr' and 'result' not in settings and defaults.get('gvhmr_options'):
             from .motion_tools import result_kind
             options = {**GVHMR_DEFAULTS, **defaults['gvhmr_options']}
             settings['result'] = result_kind(options['htd'], options['footmr'], True, options['handflow'])
         return settings
 
     def saved_track_face(self,view):
+        if self.body_only:return False
         # A new project's view is empty until the app first saves it.
         if 'track_face' in view:return view['track_face']
         defaults=self.default_groups()
@@ -262,6 +280,13 @@ class ModelWorkspace:
         defaults=self.default_groups()
         reset = self._reset_starting_settings
         self._reset_starting_settings = False
+        if self.body_only:
+            if defaults is not None or reset:
+                mode = (defaults or {}).get('processing_options', {}).get('resource_mode', DEFAULT_RESOURCE_MODE)
+                self.compute_mode.setCurrentIndex(self.compute_mode.findData(mode))
+            if defaults is not None:
+                self.restore_correction_options({**self.selected_correction_options(), **defaults['correction']})
+            return
         if defaults is None:
             if reset:
                 # These settings otherwise carry over between clips in the same session.
@@ -353,7 +378,10 @@ class ModelWorkspace:
 
     def open_workspace(self,root):
         try:
-            root=Path(root).resolve();state=workspace.read(root)
+            root=Path(root).resolve()
+            if self.body_only:
+                workspace.require_body_project(root)
+            state=workspace.read(root)
             workspace.model_project(root,state['active_model'],state)
             if self.workspace_root is not None and self.workspace_root!=root and not self.busy:
                 self.remember_workspace_model()
@@ -374,6 +402,11 @@ class ModelWorkspace:
     def switch_workspace_model(self,model,opening=False,*,fps_mode=None):
         root=self.workspace_root
         try:
+            if self.body_only:
+                if model != 'gvhmr':
+                    raise ValueError('gvhmr-body 版仅支持 GVHMR。')
+                if not opening:
+                    workspace.require_body_project(root)
             state=workspace.read(root)
             if not opening:
                 view=self.workspace_view()
@@ -416,7 +449,7 @@ class ModelWorkspace:
             finally:self._workspace_loading=False
             workspace.set_active(root,model,target if (target/'project.json').is_file() else None,view,fps_mode=mode)
             self.restore_workspace_view(view)
-            self.setWindowTitle('RGB MoCap | '+root.name)
+            self.set_workspace_title(root.name)
             self.update_readiness()
             return True
         except (OSError,ValueError,KeyError) as error:

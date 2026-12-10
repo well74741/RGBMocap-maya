@@ -57,6 +57,25 @@ class TeamStartTests(unittest.TestCase):
         (self.data/'RGBMoCapTeamOnlineGVHMR/app').mkdir(parents=True)
         self.plan('online')
 
+    def test_body_release_used_on_clean_pc_without_offline_payload(self):
+        self.file('payload/body-source.zip')
+        self.plan('body')
+        self.assertFalse(self.data.exists())
+
+    def test_existing_full_online_install_is_not_replaced_by_body(self):
+        self.file('payload/body-source.zip')
+        (self.data/'RGBMoCapTeamOnlineGVHMR/app').mkdir(parents=True)
+        self.plan('online')
+
+    def test_installed_body_keeps_its_route_without_payload(self):
+        (self.data/'RGBMoCapTeamGVHMRBody/app').mkdir(parents=True)
+        self.plan('body')
+
+    def test_complete_offline_package_still_wins_over_body_for_new_seats(self):
+        for f in ('release.json', 'source.zip', 'seed/offline-seed.json', 'body-source.zip'):
+            self.file('payload/' + f)
+        self.plan('offline')
+
     def test_existing_offline_app_path_even_if_unmanaged_does_not_fall_back(self):
         root = self.data/'RGBMoCapTeam'
         root.mkdir(parents=True)

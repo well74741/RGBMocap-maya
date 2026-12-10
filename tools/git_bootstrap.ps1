@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $setup = Join-Path $root '.setup'
 $resources = Join-Path $setup 'bootstrap-git'
-New-Item -ItemType Directory -Force -Path $resources | Out-Null
+$offline = $args -contains '--offline'
 $lock = Get-Content -LiteralPath (Join-Path $root 'installer/runtime-lock.json') -Encoding UTF8 -Raw | ConvertFrom-Json
 $uv = Join-Path $resources 'uv.exe'
 function Get-Sha256([string]$path) {
@@ -11,7 +11,9 @@ function Get-Sha256([string]$path) {
     try { return ([System.BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
     finally { $hasher.Dispose(); $stream.Dispose() }
 }
-if (!(Test-Path -LiteralPath $uv) -or (Get-Sha256 $uv) -ne $lock.uv_sha256) {
+if (!(Test-Path -LiteralPath $uv -PathType Leaf) -or (Get-Sha256 $uv) -ne $lock.uv_sha256) {
+    if ($offline) { throw ('Offline setup: missing or invalid pinned uv.exe: ' + $uv) }
+    New-Item -ItemType Directory -Force -Path $resources | Out-Null
     # Each attempt owns its archive. A failed download or a changed pin never
     # leaves reusable extraction state, and the previous executable stays put
     # until the new one passes the pin check.
@@ -50,8 +52,14 @@ $env:UV_CACHE_DIR = Join-Path $setup 'uv-cache'
 $env:UV_PYTHON_NO_REGISTRY = '1'
 $env:UV_NO_CONFIG = '1'
 $env:PYTHONUTF8 = '1'
-& $uv python install 3.10.22 --install-dir $pythonDir --no-bin --no-registry --no-config --cache-dir $env:UV_CACHE_DIR
-if ($LASTEXITCODE -ne 0) { throw 'Private Python setup failed.' }
 $python = Join-Path $pythonDir 'cpython-3.10.22-windows-x86_64-none/python.exe'
+if ($offline) {
+    if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+        throw ('Offline setup: missing private Python: ' + $python)
+    }
+} else {
+    & $uv python install 3.10.22 --install-dir $pythonDir --no-bin --no-registry --no-config --cache-dir $env:UV_CACHE_DIR
+    if ($LASTEXITCODE -ne 0) { throw 'Private Python setup failed.' }
+}
 & $python -I -X utf8 -B (Join-Path $root 'tools/git_managed_install.py') @args
 exit $LASTEXITCODE

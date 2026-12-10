@@ -386,7 +386,8 @@ class PeopleWorkspace:
         self.people_tracker = QComboBox()
         self.people_tracker.setAccessibleName('人物跟踪模型')
         self.people_tracker.addItem('默认', 'default')
-        self.people_tracker.addItem('SAM 3.1', 'sam31')
+        if not self.body_only:
+            self.people_tracker.addItem('SAM 3.1', 'sam31')
         self.people_tracker.setToolTip('选择“查找人物”使用的跟踪模型。')
         self._sam31_prompt = 'person'
         self.motion_fps = QComboBox()
@@ -398,6 +399,7 @@ class PeopleWorkspace:
         self.rife_interpolation = QCheckBox('RIFE 插帧')
         self.rife_interpolation.setToolTip('离线重建之前，用 RIFE 4.9 将低于 30 fps 的视频插帧至 30 fps。请在模型管理器中下载可选权重。原始视频不受影响。')
         self.movie_footer = MovieFooter((self.find_person_button, self.track_object_button))
+        if self.body_only:self.track_object_button.hide()
         movie_layout.addWidget(self.movie_footer)
         return self.people_panel, movie
 
@@ -445,7 +447,7 @@ class PeopleWorkspace:
     def update_people_readiness(self):
         enabled = not self.busy and not self.contact_saving
         from .sam31_runtime import SUPPORTED
-        self.people_tracker.setVisible(self.model_choice.currentData() in SUPPORTED)
+        self.people_tracker.setVisible(not self.body_only and self.model_choice.currentData() in SUPPORTED)
         self.people_tracker.setEnabled(enabled)
         from .motion_fps import original_unavailable
         fps = getattr(self, '_rife_source_fps', 0)
@@ -824,6 +826,7 @@ class PeopleWorkspace:
         self.input_jobs(['people'])
 
     def find_people_sam31(self):
+        if self.body_only:return
         from .models import missing
         from .sam31_prompt_ui import PromptDialog
         from .sam31_runtime import location

@@ -24,7 +24,9 @@ class StreamWorkspace:
         column.setContentsMargins(5, 5, 5, 5)
         column.addWidget(QLabel('推流目标'))
         self.stream_target = QComboBox()
-        self.stream_target.addItems(['不推流', 'Blender', 'Unreal Live Link'])
+        self.stream_target.addItems(['不推流', 'Blender'])
+        if not self.body_only:
+            self.stream_target.addItem('Unreal Live Link')
         self.stream_target.setAccessibleName('推流目标')
         column.addWidget(self.stream_target)
         self.stream_port_controls = QWidget()
@@ -120,7 +122,7 @@ class StreamWorkspace:
             self.stream_tab_changed(self.people_tabs.currentIndex())
 
     def restart_unreal_stream(self):
-        if self.stream_target.currentIndex() != 2:
+        if self.body_only or self.stream_target.currentIndex() != 2:
             return
         self.close_stream()
         self._stream_port_error = None

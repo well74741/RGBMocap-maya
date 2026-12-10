@@ -129,6 +129,87 @@ def set_active(root,model,project=None,view=None,*,fps_mode=None):
     return state
 
 
+BODY_RESULTS = ('initial', 'corrected_initial')
+
+
+def require_body_project(project):
+    """Read-only GUI preflight. Follow saved workspace and people references, not derived caches."""
+    from .people_store import read_people_json, root_for as people_root_for, safe_child
+    from .project_storage import manifest, project_to_open
+
+    pending = [Path(project).resolve()]
+    seen = set()
+
+    def unavailable(feature):
+        raise ValueError(f'该项目需要 {feature}，gvhmr-body 版不支持。请使用完整版打开；项目未更改。')
+
+    def check_result(kind):
+        if kind and kind not in BODY_RESULTS:
+            unavailable(f'动作结果 {kind}（HTD／FootMR／HandFlow）')
+
+    while pending:
+        folder = pending.pop().resolve()
+        if folder in seen or not (folder / 'project.json').is_file():
+            continue
+        seen.add(folder)
+        state = manifest(folder)
+        view = state.get('view', {})
+        if view.get('track_face') or (folder / 'face_capture.npz').is_file():
+            unavailable('面部跟踪')
+        if state.get('workspace_version') == VERSION:
+            entries = state.get('models', {})
+            for model in (state['active_model'], *entries):
+                if model != 'gvhmr':
+                    unavailable(model)
+            entry = entries.get('gvhmr', {})
+            settings = entry.get('settings', {})
+            check_result(settings.get('result'))
+            if entry.get('view', {}).get('track_face'):
+                unavailable('面部跟踪')
+            if any(settings.get('gvhmr_options', {}).get(k) for k in ('htd', 'footmr', 'handflow')):
+                unavailable('HTD／FootMR／HandFlow')
+            for field in ('active', 'original_active'):
+                if entry.get(field):
+                    pending.append(child(folder, entry[field], 'gvhmr'))
+            if state.get('reference'):
+                pending.append(child(folder, state['reference']))
+            base = folder / 'gvhmr'
+            pending.append(base)
+            # Either timing can be selected later even if the root has no pointer yet.
+            for section in ('clips', 'original'):
+                pending.extend(path.parent for path in (base / section).glob('*/project.json'))
+            continue
+
+        pipeline = state.get('pipeline', {})
+        if pipeline.get('model', 'gvhmr') != 'gvhmr':
+            unavailable(pipeline['model'])
+        if any(pipeline.get(k) for k in ('htd_refine', 'footmr', 'handflow')):
+            unavailable('HTD／FootMR／HandFlow')
+        result = pipeline.get('result')
+        check_result(result)
+        if not result and any((folder / name).exists() for name in
+                              ('opt_results.pt', 'refined_joints.npz', 'refined_mesh.json')):
+            unavailable('HTD')  # The editor would infer a refined selection for this legacy take.
+        root = root_for(folder, state)
+        if root is not None:
+            pending.append(root)
+        group = people_root_for(folder, state)
+        pending.append(group)
+        people_path = group / 'people.json'
+        if group == folder and people_path.is_file():
+            people = read_people_json(people_path)
+            if people.get('method') == 'SAM 3.1':
+                unavailable('SAM 3.1')
+            for person in people.get('people', []):
+                pending.append(safe_child(group, person['preview']))
+                pending.extend(safe_child(group, take['project']) for take in person.get('takes', []))
+        active, saved = project_to_open(folder)
+        if saved is not None:
+            if saved.get('track_face'):
+                unavailable('面部跟踪')
+            pending.append(active)
+
+
 def media_path(root,state=None):
     root=Path(root).resolve();state=state if state is not None else read(root)
     return child(root,state['media']) if state.get('media') else Path(state['source']['path'])

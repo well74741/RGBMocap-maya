@@ -137,10 +137,11 @@ class FaceWorkspace:
 
     def restore_track_face(self, enabled):
         with QSignalBlocker(self.track_face):
-            self.track_face.setChecked(enabled is True)
+            self.track_face.setChecked(not self.body_only and enabled is True)
         self.update_face_overlay()
 
     def track_face_toggled(self, enabled):
+        if self.body_only:return
         self.update_face_overlay(refresh=True)
         if enabled and not self.busy and not self.contact_saving:
             try:
@@ -151,7 +152,7 @@ class FaceWorkspace:
                 self.status.setText('面部跟踪不可用：'+str(error))
 
     def queue_face_after_reconstruction(self):
-        if self.model_choice.currentData()=='vidihand2':
+        if self.body_only or self.model_choice.currentData()=='vidihand2':
             return
         if (self.jobs or self.failed or self.cancelled or not self.track_face.isChecked()
                 or not self._batch_has_motion or self.current_stage not in

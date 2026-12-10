@@ -18,6 +18,8 @@ try {
     $data = [IO.Path]::GetFullPath($LocalDataRoot)
     $offline = Join-Path $data 'RGBMoCapTeam'
     $online = Join-Path $data 'RGBMoCapTeamOnlineGVHMR'
+    $body = Join-Path $data 'RGBMoCapTeamGVHMRBody'
+    $bodyLauncher = Join-Path $PSScriptRoot 'team_gvhmr_body.ps1'
     $payload = [IO.Path]::Combine($distribution, 'payload')
     $offlineFiles = @('release.json', 'source.zip', 'seed/offline-seed.json')
 
@@ -28,9 +30,17 @@ try {
         $mode = 'offline'
     } elseif (Test-Path -LiteralPath (Join-Path $online 'app')) {
         $mode = 'online'
+    } elseif (Test-Path -LiteralPath (Join-Path $body 'app')) {
+        $mode = 'body'
     } else {
         $missing = @($offlineFiles | Where-Object { ![IO.File]::Exists([IO.Path]::Combine($payload, $_)) })
-        $mode = if ($missing.Count -eq 0) { 'offline' } else { 'online' }
+        if ($missing.Count -eq 0) {
+            $mode = 'offline'
+        } elseif ([IO.File]::Exists($bodyLauncher) -and [IO.File]::Exists([IO.Path]::Combine($payload, 'body-source.zip'))) {
+            $mode = 'body'
+        } else {
+            $mode = 'online'
+        }
     }
     if ($PlanOnly) {
         Write-Host "Team RGB MoCap route: $mode"
@@ -41,6 +51,9 @@ try {
         $launcher = Join-Path $PSScriptRoot 'team_desktop.ps1'
         Write-Host 'Using the strict offline launcher. An offline failure never falls back to downloads.'
         & $launcher -DistributionRoot $distribution -LocalRoot $offline -PrepareOnly:$PrepareOnly
+    } elseif ($mode -eq 'body') {
+        Write-Host 'Using Team GVHMR Body. New installation uses fewer runtime groups and requires operator approval before any downloads.'
+        & $bodyLauncher -DistributionRoot $distribution -LocalRoot $body -PrepareOnly:$PrepareOnly
     } else {
         $launcher = Join-Path $PSScriptRoot 'team_gvhmr_online.ps1'
         Write-Host 'Using the local GVHMR online-first installation. First setup requires operator review; no silent downloads.'

@@ -550,15 +550,22 @@ def build_workspace(w):
     content_layout.setSpacing(10)
     selector = group('AI 动捕模型', content_layout)
     w.model_choice = QComboBox()
-    w.model_choice.setToolTip(tooltip_text('选择用于生成动作的 AI 模型。打开「模型指南」查看对比。'))
-    for tool in MOTION_TOOLS.values():
+    w.model_choice.setToolTip(tooltip_text('此版本只支持 GVHMR 身体动捕。' if w.body_only else
+                                           '选择用于生成动作的 AI 模型。打开「模型指南」查看对比。'))
+    if w.body_only:
+        edition = WrappedLabel('gvhmr-body 版 · 仅 GVHMR 身体动捕')
+        edition.setObjectName('muted')
+        selector.addWidget(edition)
+    tools = (MOTION_TOOLS['gvhmr'],) if w.body_only else MOTION_TOOLS.values()
+    for tool in tools:
         w.model_choice.addItem(tool.label, tool.key)
     from .local_choices import start_model
-    w.model_choice.setCurrentIndex(w.model_choice.findData(start_model()))
-    w.model_choice.setItemData(w.model_choice.findData('gvhmr'), tooltip_text('GVHMR：身体跟踪，可选手脚细化。原项目的主观测试中，后空翻等特殊动作有时表现更好。'), Qt.ToolTipRole)
+    w.model_choice.setCurrentIndex(w.model_choice.findData(start_model(body_only=w.body_only)))
+    if not w.body_only:
+        w.model_choice.setItemData(w.model_choice.findData('gvhmr'), tooltip_text('GVHMR：身体跟踪，可选手脚细化。原项目的主观测试中，后空翻等特殊动作有时表现更好。'), Qt.ToolTipRole)
     selector.addWidget(w.model_choice)
     w.htd_refine = QCheckBox('HTD 身体细化')
-    w.htd_refine.setChecked(True)
+    w.htd_refine.setChecked(not w.body_only)
     w.htd_refine.setToolTip(tooltip_text('改善身体动作的时间连贯性。如无已保存的结果，请重建 3D 动作。'))
     selector.addWidget(w.htd_refine)
     w.refine_description = TooltipHelp("",w.htd_refine)
@@ -566,7 +573,7 @@ def build_workspace(w):
     w.refine_description.setWordWrap(True)
     selector.addWidget(w.refine_description)
     w.footmr_refine = QCheckBox('FootMR 足部细化')
-    w.footmr_refine.setChecked(True)
+    w.footmr_refine.setChecked(not w.body_only)
     w.footmr_refine.setToolTip(tooltip_text('利用足部关键点改善脚部角度；如果启用了 HTD，则在其之后运行。此功能不锁脚。'))
     selector.addWidget(w.footmr_refine)
     w.footmr_description = TooltipHelp("",w.footmr_refine)
@@ -574,7 +581,7 @@ def build_workspace(w):
     w.footmr_description.setWordWrap(True)
     selector.addWidget(w.footmr_description)
     w.handflow_refine = QCheckBox('HandFlow 手指动捕')
-    w.handflow_refine.setChecked(True)
+    w.handflow_refine.setChecked(not w.body_only)
     w.handflow_refine.setToolTip(tooltip_text('为 GVHMR 增加手指跟踪，不改变身体和手腕动作。需要 HandFlow 和 MANO 文件。'))
     selector.addWidget(w.handflow_refine)
     w.handflow_refine.toggled.connect(w.refinement_changed)
@@ -590,6 +597,7 @@ def build_workspace(w):
     w.model_help.clicked.connect(w.show_model_guide)
     model_help_row.addWidget(w.model_help)
     selector.addLayout(model_help_row)
+    if w.body_only:w.model_help.hide()
     w.htd_refine.toggled.connect(w.refinement_changed)
     w.footmr_refine.toggled.connect(w.refinement_changed)
     setup = group('GVHMR 模型文件', content_layout)
@@ -785,6 +793,9 @@ def build_workspace(w):
     settings.addLayout(neutral_row)
     w.set_neutral_face.setEnabled(False)
     w.reset_neutral_face.setEnabled(False)
+    if w.body_only:
+        for control in (w.set_neutral_face, w.neutral_face_note, w.reset_neutral_face):
+            control.hide()
     processing = group('计算资源', settings)
     processing.addWidget(QLabel('资源模式'))
     w.compute_mode = QComboBox()
@@ -982,7 +993,8 @@ def build_workspace(w):
         '[ / ]：设置片段起点／终点（含结束帧）；Alt+[ / Alt+]：恢复对应边界。\n'
         '滚轮缩放，中键平移；点击时间轴的「？」查看编辑帮助。\n'
         '播放与重建都使用所选视频片段范围，「重置裁剪」可恢复完整片段。\n\n'
-        '网格显示当前选中的动作。FlowHMR 与 ExMR 可直接跟踪手指，GVHMR 需选配 HandFlow。\n'
+        + ('gvhmr-body 版仅支持 GVHMR 身体动捕，不含手指跟踪。\n' if w.body_only else
+           '网格显示当前选中的动作。FlowHMR 与 ExMR 可直接跟踪手指，GVHMR 需选配 HandFlow。\n') +
         '用「文件 → 导出」将当前动作保存为 FBX、BVH 或便携 Blender 项目。'))
 
     menu_help = {
