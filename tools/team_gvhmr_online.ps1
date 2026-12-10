@@ -174,10 +174,71 @@ function Confirm-OnlineSetup {
     }
 }
 
-function Install-PinnedSource {
+function Get-TeamDesktopRoot {
     $parent = if ($DistributionRoot) { $DistributionRoot } else { [IO.Path]::GetDirectoryName($PSScriptRoot) }
     $desktop = [IO.Path]::GetFullPath($parent).TrimEnd('\')
     if ([IO.Path]::GetFileName($desktop) -ine 'RGBMoCap-Desktop') { $desktop += '\RGBMoCap-Desktop' }
+    return $desktop
+}
+
+function Use-SharedSupportCache([string]$Desktop, [string]$AppRoot) {
+    # Optional to an already approved online setup; never used by the strict
+    # offline launcher. Accept only uv and the two original media archive names.
+    try {
+        $null = Get-PlainItem $Desktop $true
+        $payload = [IO.Path]::Combine($Desktop, 'payload')
+        if (!(Get-PlainItem $payload $true -Optional)) { return }
+        $shared = [IO.Path]::Combine($payload, 'support-cache')
+        if (!(Get-PlainItem $shared $true -Optional)) { return }
+    } catch {
+        Write-Warning ('Shared support cache unavailable; using the official installer: ' + $_.Exception.Message)
+        return
+    }
+
+    $names = [ordered]@{uv='uv.exe'; blender='blender-4.5.0.zip'; ffmpeg='ffmpeg-7.1.1.zip'}
+    foreach ($key in $names.Keys) {
+        $file = $names[$key]
+        $temporary = $null
+        try {
+            $source = Get-PlainItem (Join-Path $shared $file) $false -Optional
+            if (!$source) { continue }
+            if ($key -eq 'uv') {
+                $pinFile = Get-PlainItem (Join-Path $AppRoot 'installer/runtime-lock.json') $false
+                $lock = Get-Content -LiteralPath $pinFile.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($lock.uv_version -ne '0.13.1') { throw 'This cache only supplies uv 0.13.1.' }
+                $pin = @{sha256=$lock.uv_sha256; bytes=32095024}
+                $local = Join-Path $AppRoot '.setup/bootstrap-git'
+            } else {
+                $pinFile = Get-PlainItem (Join-Path $AppRoot 'installer/git-support-lock.json') $false
+                $lock = Get-Content -LiteralPath $pinFile.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                $pin = $lock.$key
+                $local = Join-Path $AppRoot '.setup/bootstrap-git/support-downloads'
+            }
+            if ($pin.sha256 -notmatch '\A[0-9a-f]{64}\z' -or $pin.bytes -le 0 -or $source.Length -ne $pin.bytes) {
+                throw 'Archive does not match the pinned size or digest format.'
+            }
+            Confirm-DirectoryPath $local
+            $target = Join-Path $local $file
+            if (Get-PlainItem $target $false -Optional) { continue } # Never overwrite an existing local cache file.
+            $null = [IO.Directory]::CreateDirectory($local)
+            $temporary = Join-Path $local ('.shared-support-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            [IO.File]::Copy($source.FullName, $temporary, $false)
+            if ((Get-Item -LiteralPath $temporary).Length -ne $pin.bytes -or
+                (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ine $pin.sha256) {
+                throw 'Copied archive did not match the pinned SHA-256.'
+            }
+            [IO.File]::Move($temporary, $target) # No replace on a concurrent arrival.
+            Write-Host "Using verified team support file: $file (no internet download for this file)."
+        } catch {
+            Write-Warning ("Cannot use shared $file; the official installer will handle this component: " + $_.Exception.Message)
+        } finally {
+            if ($temporary -and [IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+        }
+    }
+}
+
+function Install-PinnedSource {
+    $desktop = Get-TeamDesktopRoot
     if ((Test-Inside $LocalRoot $desktop) -or (Test-Inside $desktop $LocalRoot)) {
         throw 'Keep the local app separate from the distribution.'
     }
@@ -364,6 +425,7 @@ try {
             $tempDir = Join-Path $LocalRoot 'tmp'
             $null = Get-PlainItem $tempDir $true -Optional
             $null = [IO.Directory]::CreateDirectory($tempDir)
+            Use-SharedSupportCache (Get-TeamDesktopRoot) $app
             Write-Host 'Installing the original base runtime online (not downloading any body model)...'
             $code = Invoke-AppBatch 'install.cmd' '--verify-all' $tempDir
             if ($code -ne 0 -or !(Test-RuntimeReady)) {

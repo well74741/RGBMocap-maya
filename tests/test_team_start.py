@@ -1,4 +1,6 @@
 """Windows smoke tests for the combined launcher route (no installs/downloads)."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -39,6 +41,7 @@ class TeamStartTests(unittest.TestCase):
 
     def test_program_only_goes_to_explicit_online_entry(self):
         self.file('payload/source.zip')
+        self.file('payload/support-cache/blender-4.5.0.zip')
         self.plan('online')
         self.assertFalse(self.data.exists())  # planning has no local side effects
 
@@ -85,6 +88,45 @@ class TeamStartTests(unittest.TestCase):
         self.assertIn(b'online stub called', result.stdout)
         self.assertIn(b'RGBMoCapTeamOnlineGVHMR', result.stdout)
         self.assertNotIn(b'offline stub called', result.stdout)
+
+    def test_media_cache_copies_exact_bytes_and_preserves_existing_files(self):
+        expected = b'valid-archive-placeholder'
+        wrong = b'x' * len(expected)
+        pin = {'bytes': len(expected), 'sha256': hashlib.sha256(expected).hexdigest()}
+        app = self.root / 'sample-app'
+        lock = app / 'installer/git-support-lock.json'
+        lock.parent.mkdir(parents=True)
+        lock.write_text(json.dumps({'blender': pin, 'ffmpeg': pin}), encoding='utf-8')
+        self.file('payload/support-cache/blender-4.5.0.zip').write_bytes(expected)
+        self.file('payload/support-cache/ffmpeg-7.1.1.zip').write_bytes(wrong)
+        cache = app / '.setup/bootstrap-git/support-downloads'
+        env = {**os.environ, 'RGB_TEST_ONLINE_SCRIPT': str(SCRIPT.with_name('team_gvhmr_online.ps1')),
+               'RGB_TEST_SHARE': str(self.share), 'RGB_TEST_APP': str(app)}
+        command = r'''
+$ErrorActionPreference = 'Stop'
+$tree = [System.Management.Automation.Language.Parser]::ParseFile($env:RGB_TEST_ONLINE_SCRIPT, [ref]$null, [ref]$null)
+$names = @('Get-PlainItem', 'Confirm-DirectoryPath', 'Use-SharedSupportCache')
+$functions = @($tree.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names
+}, $false))
+if ($functions.Count -ne $names.Count) { throw 'Expected the three local media cache helpers.' }
+. ([scriptblock]::Create(($functions | ForEach-Object {$_.Extent.Text}) -join "`n"))
+Use-SharedSupportCache $env:RGB_TEST_SHARE $env:RGB_TEST_APP
+'''
+
+        def install_cache():
+            run = subprocess.run(['powershell.exe', '-NoProfile', '-Command', command], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            return run.stdout
+
+        self.assertIn(b'Using verified team support file: blender-4.5.0.zip', install_cache())
+        self.assertEqual((cache/'blender-4.5.0.zip').read_bytes(), expected)
+        self.assertFalse((cache/'ffmpeg-7.1.1.zip').exists())
+        self.assertFalse(list(cache.glob('.shared-support-*')))
+        (cache/'blender-4.5.0.zip').write_bytes(b'an earlier cache file')
+        install_cache()
+        self.assertEqual((cache/'blender-4.5.0.zip').read_bytes(), b'an earlier cache file')
 
     def test_online_approval_accepts_case_and_spacing_but_not_other_answers(self):
         env = {**os.environ, 'RGB_TEST_ONLINE_SCRIPT': str(SCRIPT.with_name('team_gvhmr_online.ps1'))}

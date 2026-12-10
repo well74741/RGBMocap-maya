@@ -10,6 +10,12 @@
 
 只从可信维护者控制的共享目录运行脚本。`Start_Team_RGBMoCap.cmd` 可改名 `启动RGBMoCap.cmd`，`Start_Team_RGBMoCap_Offline.cmd` 可改名 `离线安装RGBMoCap.cmd`。保留 `tools/team_start.ps1`、`tools/team_desktop.ps1`、`tools/team_gvhmr_online.ps1` 的相对路径。联网首装读取固定发行版的 `payload/source.zip`；它必须通过启动脚本中预置的 SHA-256 校验，不能从共享目录的任意文件重新建立信任。通过供应方渠道取得模型和运行环境，不用把成员机器的缓存搬到共享盘。
 
+## 减少联网首装的重复下载（可选）
+
+维护者可以在 `payload/support-cache` 放获准分发的固定组件：`uv.exe`（0.13.1）、`blender-4.5.0.zip`、`ffmpeg-7.1.1.zip`。联网首装经操作者确认后，若本机还缺对应文件，会按程序包自带锁校验大小与 SHA-256，再放入本机官方安装缓存。不会覆盖已有缓存；缺失或校验失败时仍由官方联网安装器处理。这里不是 wheel 镜像，也不是完整离线包。
+
+开源组件并非一概需要另行申请；转发仍须遵循实际发行包的许可。保留原始归属、许可，并按 GPL 等条款提供匹配源码。例如 Blender 4.5.0 有[含库源码](https://download.blender.org/source/blender-with-libraries-4.5.0.tar.xz)，其 Windows 原包里的 Microsoft 运行库要另外核对；Gyan FFmpeg `full_build` 的[核心源码](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz)不等同于该完整 Windows 构建所需的依赖、补丁和脚本。未确认具体发行包转发条件前，继续让官方安装器从原来的上游渠道获取，不转发整份运行缓存或模型。
+
 ## 额外配置严格离线包（可选）
 
 需要首次也不访问外网时，再按以下结构补齐**已获授权分发**的素材：
