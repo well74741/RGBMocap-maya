@@ -1,4 +1,6 @@
 #requires -Version 5.1
+[CmdletBinding()]
+param([switch]$PrepareOnly)
 $ErrorActionPreference = 'Stop'
 
 # Release engineering: embed the independently approved SHA-256 in this trusted
@@ -565,6 +567,7 @@ try {
     }
     # Once provisioned, defer to the normal launcher; do not consult the ZIP or run a downloader.
     $null = Get-PlainItem $python $false
+    if ($PrepareOnly) { Write-Host "Team GEM-X is ready: $app"; exit 0 }
     exit (Invoke-AppBatch 'RGBMoCap.cmd')
 } catch {
     Write-Host ('Team GEM-X: ' + $_.Exception.Message) -ForegroundColor Red
