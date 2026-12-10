@@ -16,7 +16,7 @@ $errors = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:QA_GEMX_SCRIPT,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 $names = @('Get-PlainItem','Confirm-DirectoryPath','Copy-GemxRuntimeCacheFile','Install-GemxPythonHome',
-           'Read-GemxInstallerLock','Use-GemxRuntimeCache','Install-GemxNotices','Import-SharedGemxModel')
+           'Read-GemxInstallerLock','Use-GemxRuntimeCache','Repair-GemxVenv','Install-GemxNotices','Import-SharedGemxModel')
 $defs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names },$false))
 if ($defs.Count -ne $names.Count) { throw 'Cache helpers are missing' }
 . ([scriptblock]::Create(($defs | ForEach-Object {$_.Extent.Text}) -join "`n"))
@@ -136,6 +136,38 @@ Write-Host ('REUSED=' + $again)
         if (other/'.setup/python').is_dir():
             self.assertFalse(list((other/'.setup/python').glob('*.gemx-python-*')))
             self.assertFalse(list((other/'.setup/python').glob('*.gemx-partial')))
+
+    def test_prebuilt_engine_is_rebound_to_this_installation(self):
+        base = self.app/'runtime_exmr/Lib/site-packages/torch/lib'
+        base.mkdir(parents=True)
+        dlls = {'cublas64_12.dll': b'cublas bytes', 'cudnn64_9.dll': b'cudnn bytes'}
+        for name, data in dlls.items():
+            (base/name).write_bytes(data)
+        self.lock('gemx-runtime-lock.json', {'packages': [], 'shared_cuda_dlls': [
+            dict(name=name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            for name, data in dlls.items()]})
+        engine = self.root/'unpacked'
+        (engine/'Lib/site-packages/torch/lib').mkdir(parents=True)
+        (engine/'Scripts').mkdir()
+        (engine/'pyvenv.cfg').write_text(
+            'home = D:\SomeoneElse\app\runtime_exmr\n'
+            'include-system-site-packages = false\n'
+            'version = 3.12.10\n'
+            'executable = D:\SomeoneElse\app\runtime_exmr\python.exe\n', encoding='utf-8')
+        code = r'''
+$shared = Repair-GemxVenv $env:QA_ENGINE $app
+Write-Host ('SHARED=' + $shared)
+'''
+        out = b' '.join(self.run_ps(code, QA_ENGINE=str(engine)).split())
+        self.assertIn(b'SHARED=' + str(sum(len(v) for v in dlls.values())).encode(), out)
+        cfg = (engine/'pyvenv.cfg').read_text(encoding='utf-8')
+        expected = str(self.app/'runtime_exmr')
+        self.assertIn('home = ' + expected, cfg)
+        self.assertIn('executable = ' + expected + os.sep + 'python.exe', cfg)
+        self.assertIn('include-system-site-packages = false', cfg)
+        self.assertIn('version = 3.12.10', cfg)
+        for name, data in dlls.items():
+            self.assertEqual((engine/'Lib/site-packages/torch/lib'/name).read_bytes(), data)
 
     def test_model_share_needs_matching_notices_and_preserves_failed_local_import(self):
         data = b'not a real model'
