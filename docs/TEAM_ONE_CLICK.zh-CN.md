@@ -24,6 +24,12 @@
 
 开源组件并非一概需要另行申请；转发仍须遵循实际发行包的许可。保留原始归属、许可，并按 GPL 等条款提供匹配源码。例如 Blender 4.5.0 有[含库源码](https://download.blender.org/source/blender-with-libraries-4.5.0.tar.xz)，其 Windows 原包里的 Microsoft 运行库要另外核对；Gyan FFmpeg `full_build` 的[核心源码](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz)不等同于该完整 Windows 构建所需的依赖、补丁和脚本。未确认具体发行包转发条件前，继续让官方安装器从原来的上游渠道获取，不转发整份运行缓存或模型。
 
+## 清理旧版的安装下载缓存
+
+`Cleanup_Team_RGBMoCap_Downloads.cmd` 仅适用于**已经完成**的旧团队联网完整版 `%LOCALAPPDATA%\RGBMoCapTeamOnlineGVHMR\app`。双击先查看估计大小，关闭程序和安装窗口，再输入 `CLEAN` 才删除。也可直接调用 `tools/team_cleanup_downloads.ps1` 只预览，`-ListFiles` 显示候选文件名。脚本在锁定安装后只清理与本机已完成安装记录、大小和 SHA-256 吻合的轮子与两份媒体压缩包；不删未完成的下载、运行环境、模型、项目、动作库、其他安装或网络共享文件。未来修复安装可能重新下载这些包。
+
+不要在安装中运行清理，也不要为了换精简版而手动拆掉完整版的运行环境。此脚本只节省磁盘空间，不会加快正在进行的安装或把旧版转换为精简版。
+
 ## 额外配置严格离线包（可选）
 
 需要首次也不访问外网时，再按以下结构补齐**已获授权分发**的素材：
