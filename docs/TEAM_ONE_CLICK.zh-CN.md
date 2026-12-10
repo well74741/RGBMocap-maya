@@ -2,7 +2,7 @@
 
 成员只双击 `启动RGBMoCap.cmd`。入口先启动或继续原有团队安装；新电脑若有完整的离线包结构，则调用严格离线安装；否则优先进入已发布的 **GVHMR 身体精简版**联网首装（未发布精简程序包时才用原来的完整版联网首装）。**离线安装失败时不会改走联网。** `离线安装RGBMoCap.cmd` 始终只用离线。
 
-联网首装需要使用者阅读适用条款并确认一次。随后自动安装运行环境，从官方渠道下载并校验 YOLOv8x、GVHMR、HMR2 和 ViTPose。SMPL-X 不代注册或下载：已有本人获准的 `SMPLX_NEUTRAL.npz` 会后台导入；还没预置时，使用者取得后选择一次文件即可。就绪后直接打开带身体配置的桌面端，后续双击不重装、不重复下载和导入。不需要手装 Python 或改系统策略。
+身体精简版首次部署**先检查**使用者本人获准的 `SMPLX_NEUTRAL.npz`，再开始下载。提前放在 `%LOCALAPPDATA%\RGBMoCapTeamGVHMRBody\model-inputs` 可自动识别；否则第一次双击时选一次。没有文件或把压缩包改名成 `.npz` 的情况会提前提示，不必等几 GB 下载完成。程序不代注册或下载 SMPL-X。使用者阅读适用条款并确认一次后，由脚本安装运行时、导入个人模型，再从官方渠道下载并校验 YOLOv8x、GVHMR、HMR2 和 ViTPose。就绪后双击不重装、不重复下载或选文件。不需要手装 Python 或改系统策略。
 
 共享目录只用于分发。精简版安装在 `%LOCALAPPDATA%\RGBMoCapTeamGVHMRBody\app`。原先离线版的 `%LOCALAPPDATA%\RGBMoCapTeam\app` 和完整版联网安装的 `%LOCALAPPDATA%\RGBMoCapTeamOnlineGVHMR\app` 保持不变；不会转换、搬移或覆盖上一版的运行环境、项目、模型或设置。公司应用或联网限制仍由 IT 管理。
 
@@ -22,7 +22,13 @@
 
 维护者可以在 `payload/support-cache` 放获准分发的固定组件：`uv.exe`（0.13.1）、`blender-4.5.0.zip`、`ffmpeg-7.1.1.zip`。联网首装经操作者确认后，若本机还缺对应文件，会按程序包自带锁校验大小与 SHA-256，再放入本机官方安装缓存。不会覆盖已有缓存；缺失或校验失败时仍由官方联网安装器处理。这里不是 wheel 镜像，也不是完整离线包。
 
+身体版还支持同目录中的一个固定 wheel：`torch-2.7.1+cu128-cp310-cp310-win_amd64.whl`。这一份约 **3.27 GB**，占 3.68 GB 运行依赖的约 **89%**。维护者只在核清这一原始 Windows CUDA 发行物（含 CUDA、cuDNN 等随包动态库）的分发条款后置入。它必须和固定程序包 `installer/runtime-lock.json` 里 `shared` 的 PyTorch 条目同名、同大小、同 SHA-256。脚本只在新装或未完成的身体版首装中尝试复制，校验失败或缺文件就继续走官方安装器；不覆盖本机已有完整 wheel。**支持这个目录不等于已发布 wheel，也不会跳过模型下载。**
+
 开源组件并非一概需要另行申请；转发仍须遵循实际发行包的许可。保留原始归属、许可，并按 GPL 等条款提供匹配源码。例如 Blender 4.5.0 有[含库源码](https://download.blender.org/source/blender-with-libraries-4.5.0.tar.xz)，其 Windows 原包里的 Microsoft 运行库要另外核对；Gyan FFmpeg `full_build` 的[核心源码](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz)不等同于该完整 Windows 构建所需的依赖、补丁和脚本。未确认具体发行包转发条件前，继续让官方安装器从原来的上游渠道获取，不转发整份运行缓存或模型。
+
+### 为什么暂不把 GEM-X 改成默认
+
+已验收的 GVHMR 身体版首次从外网取得的锁定 wheels 和四个公开模型约 **9.24 GB**，另计媒体工具等；个人 SMPL-X 约 **109 MB**，不由脚本下载。现有 GEM-X 试用入口还会装完整基础运行时、独立 GEM-X 依赖和九个模型文件，按锁定文件估算约 **18.4 GB**，同样未计媒体工具等；这是体积比较，不是实测安装时长。GEM-X 身体链路不需要 SMPL-X，NVIDIA 的[模型条款](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/)允许满足条件后分发其覆盖的模型；SOMA-X 模型卡标注 Apache-2.0。两者都不是对一整套 Windows 安装包的授权；单独来源的 HumanArt 检测器、运行库等还要分别核对。待真实视频的 Maya 重定向验收通过、整包分发条件齐备，并用空白机器验证首装更快，再考虑替换团队默认。
 
 ## 清理旧版的安装下载缓存
 

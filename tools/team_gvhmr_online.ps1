@@ -5,7 +5,7 @@
 .PARAMETER DistributionRoot
     Share directory containing RGBMoCap-Desktop (or RGBMoCap-Desktop itself).
     Defaults to the parent of the directory containing this script (tools).
-    The only payload used is RGBMoCap-Desktop/payload/source.zip, on fresh setup.
+    Uses the pinned source ZIP on fresh setup and optionally reuses verified support archives.
 .PARAMETER LocalRoot
     Dedicated local fixed-disk QA root; defaults to %LOCALAPPDATA%\RGBMoCapTeamOnlineGVHMR.
     The app lives in its app subdirectory; keep authorized inputs in model-inputs.
@@ -253,6 +253,58 @@ function Use-SharedSupportCache([string]$Desktop, [string]$AppRoot) {
     }
 }
 
+function Use-SharedBodyTorchWheel([string]$Desktop, [string]$AppRoot) {
+    # This is one release-specific installer artifact, not a wheel mirror or a
+    # mechanism for importing models. A maintainer provisions it only if cleared.
+    $name = 'torch-2.7.1+cu128-cp310-cp310-win_amd64.whl'
+    $temporary = $null
+    try {
+        $shared = Join-Path $Desktop 'payload/support-cache'
+        Confirm-DirectoryPath $shared
+        if (!(Get-PlainItem $shared $true -Optional)) { return }
+        $source = Get-PlainItem (Join-Path $shared $name) $false -Optional
+        if (!$source) { return }
+        $lockPath = Join-Path $AppRoot 'installer/runtime-lock.json'
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($lockPath))
+        $null = Get-PlainItem $lockPath $false
+        $contract = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $pins = @($contract.groups | Where-Object { $_.key -ceq 'shared' } |
+            ForEach-Object { $_.packages } | Where-Object { $_.name -ceq 'torch' -and $_.filename -ceq $name })
+        if ($pins.Count -ne 1) { throw 'Wheel is not declared by this body runtime release.' }
+        $pin = $pins[0]
+        if ($pin.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $pin.bytes -le 0 -or $source.Length -ne $pin.bytes) {
+            throw 'Wheel does not match the pinned size or digest format.'
+        }
+        $local = Join-Path $AppRoot ('.setup/downloads/' + $pin.sha256)
+        Confirm-DirectoryPath $local
+        $null = Get-PlainItem $local $true -Optional
+        $target = Join-Path $local $name
+        if (Get-PlainItem $target $false -Optional) { return } # The installer verifies any existing file.
+        # Leave the existing body runtime free-space precheck satisfied after seeding.
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($AppRoot))
+        if ($drive.AvailableFreeSpace -lt (24GB + $pin.bytes)) {
+            throw 'Not enough free space to preseed the wheel before the installer disk check.'
+        }
+        $null = [IO.Directory]::CreateDirectory($local)
+        $temporary = Join-Path $local ('.team-wheel-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        Write-Host "Copying the pinned PyTorch wheel from the team share (not from the internet): $name"
+        [IO.File]::Copy($source.FullName, $temporary, $false)
+        if ((Get-Item -LiteralPath $temporary).Length -ne $pin.bytes -or
+            (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -cne $pin.sha256.ToUpperInvariant()) {
+            throw 'Copied wheel did not match the pinned SHA-256.'
+        }
+        [IO.File]::Move($temporary, $target)
+        Write-Host 'Using the verified team PyTorch wheel. The installer still verifies it before use.'
+    } catch {
+        Write-Warning ('Cannot use the optional team PyTorch cache; the official installer will handle it: ' + $_.Exception.Message)
+    } finally {
+        if ($temporary -and [IO.File]::Exists($temporary)) {
+            try { [IO.File]::Delete($temporary) }
+            catch { Write-Warning ('Could not remove the temporary team wheel: ' + $_.Exception.Message) }
+        }
+    }
+}
+
 function Install-PinnedSource {
     $desktop = Get-TeamDesktopRoot
     if ((Test-Inside $LocalRoot $desktop) -or (Test-Inside $desktop $LocalRoot)) {
@@ -378,6 +430,31 @@ function Find-AuthorizedBody {
     throw "SMPL-X was not imported. Put your authorized file at $LocalRoot\model-inputs\$bodyName and retry. Official download: $bodySite"
 }
 
+function Confirm-BodyInput([string]$Path) {
+    # Quick format check before a multi-GiB install, not a license check or a
+    # replacement for the model importer's validation. Never extract or load arrays.
+    Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Path))
+    $item = Get-PlainItem $Path $false
+    if ($item.Name -ine $bodyName -or $item.Length -lt 1000000 -or $item.Length -gt 512MB) {
+        throw "Select the extracted neutral $bodyName (v1.1) from $bodySite. No new download was started."
+    }
+    Add-Type -AssemblyName System.IO.Compression
+    $inputFile = [IO.File]::Open($item.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        try {
+            $archive = [IO.Compression.ZipArchive]::new($inputFile, [IO.Compression.ZipArchiveMode]::Read, $true)
+            try {
+                foreach ($key in @('v_template', 'shapedirs', 'posedirs', 'kintree_table')) {
+                    $entry = $archive.GetEntry($key + '.npy')
+                    if (!$entry -or !$entry.Length) { throw "Missing array: $key" }
+                }
+            } finally { $archive.Dispose() }
+        } catch {
+            throw "The file is not in the expected neutral SMPL-X NPZ format: $Path. No new download was started."
+        }
+    } finally { $inputFile.Dispose() }
+}
+
 function Resolve-BodyImport {
     $record = Read-State $bodyJournal 'smplx-import-pending'
     if (!$record) { return }
@@ -430,7 +507,12 @@ try {
     $approval = Join-Path $app $approvalName
     $ready = Join-Path $app '.rgbmocap-team-gvhmr-online-ready.json'
     $python = Join-Path $app 'runtime/python.exe'
+    $preflightBody = $null
     if (!(Get-PlainItem $app $true -Optional)) {
+        if ($BodyEdition) {
+            $preflightBody = Find-AuthorizedBody
+            Confirm-BodyInput $preflightBody
+        }
         Confirm-OnlineSetup
         Install-PinnedSource
     }
@@ -447,11 +529,31 @@ try {
             Confirm-OnlineSetup
             Write-State $approval 'network-approved'
         }
+        $bodyJournal = Join-Path $app '.rgbmocap-team-gvhmr-online-smplx-pending.json'
+        $bodyTarget = Join-Path $app ('models/' + $models['smplx'])
+        foreach ($key in $models.Keys) {
+            $target = Join-Path $app ('models/' + $models[$key])
+            Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($target))
+            foreach ($path in @($target, ($target + '.receipt.json'), ($target + '.part'))) {
+                $null = Get-PlainItem $path $false -Optional
+            }
+        }
+        Resolve-BodyImport
         if (!(Test-RuntimeReady)) {
+            if ($BodyEdition -and !$preflightBody) {
+                if (Get-PlainItem $bodyTarget $false -Optional) {
+                    Confirm-BodyInput $bodyTarget
+                } else {
+                    $preflightBody = Find-AuthorizedBody
+                    Confirm-BodyInput $preflightBody
+                }
+            }
             $tempDir = Join-Path $LocalRoot 'tmp'
             $null = Get-PlainItem $tempDir $true -Optional
             $null = [IO.Directory]::CreateDirectory($tempDir)
-            Use-SharedSupportCache (Get-TeamDesktopRoot) $app
+            $desktop = Get-TeamDesktopRoot
+            Use-SharedSupportCache $desktop $app
+            if ($BodyEdition) { Use-SharedBodyTorchWheel $desktop $app }
             $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
             $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
             Write-Host "Installing the $edition runtime online (not downloading any body model)..."
@@ -469,17 +571,11 @@ try {
             if ($code -ne 0) { throw "Could not initialize GVHMR body defaults (exit $code)." }
         }
 
-        $bodyJournal = Join-Path $app '.rgbmocap-team-gvhmr-online-smplx-pending.json'
-        $bodyTarget = Join-Path $app ('models/' + $models['smplx'])
-        foreach ($key in $models.Keys) {
-            $target = Join-Path $app ('models/' + $models[$key])
-            Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($target))
-            foreach ($path in @($target, ($target + '.receipt.json'), ($target + '.part'))) {
-                $null = Get-PlainItem $path $false -Optional
-            }
-        }
-        Resolve-BodyImport
         $missing = @(Get-MissingModels)
+        if ($BodyEdition -and $missing -ccontains 'smplx') {
+            # If the selected file is unusable, stop before fetching four checkpoints.
+            $missing = @('smplx') + @($missing | Where-Object { $_ -cne 'smplx' })
+        }
         foreach ($key in $missing) {
             $target = Join-Path $app ('models/' + $models[$key])
             if ((Get-PlainItem $target $false -Optional) -or (Get-PlainItem ($target + '.receipt.json') $false -Optional)) {
@@ -488,7 +584,8 @@ try {
         }
         foreach ($key in $missing) {
             if ($key -ceq 'smplx') {
-                $file = Find-AuthorizedBody
+                $file = if ($preflightBody) { $preflightBody } else { Find-AuthorizedBody }
+                if ($BodyEdition) { Confirm-BodyInput $file }
                 # The pinned CLI copies SMPL-X directly to its final name. Detect an
                 # interrupted copy rather than treating a large partial file as ready.
                 Write-State $bodyJournal 'smplx-import-pending' (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
