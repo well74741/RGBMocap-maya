@@ -86,6 +86,28 @@ class TeamStartTests(unittest.TestCase):
         self.assertIn(b'RGBMoCapTeamOnlineGVHMR', result.stdout)
         self.assertNotIn(b'offline stub called', result.stdout)
 
+    def test_online_approval_accepts_case_and_spacing_but_not_other_answers(self):
+        env = {**os.environ, 'RGB_TEST_ONLINE_SCRIPT': str(SCRIPT.with_name('team_gvhmr_online.ps1'))}
+        command = r'''
+$ErrorActionPreference = 'Stop'
+$tree = [System.Management.Automation.Language.Parser]::ParseFile($env:RGB_TEST_ONLINE_SCRIPT, [ref]$null, [ref]$null)
+$functions = @($tree.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-OnlineApproval'
+}, $false))
+if ($functions.Count -ne 1) { throw 'Expected exactly one approval decision helper.' }
+# Load just the pure predicate. Do not run the launcher or fake operator consent.
+. ([scriptblock]::Create($functions[0].Extent.Text))
+foreach ($word in @('YES','yes','Yes','  YeS  ')) {
+    if (!(Test-OnlineApproval $word)) { throw "Affirmative input rejected: $word" }
+}
+foreach ($word in @('', 'no', 'Y', 'yes please', 'YES NO', $null)) {
+    if (Test-OnlineApproval $word) { throw "Unrecognized input accepted: $word" }
+}
+'''
+        run = subprocess.run(['powershell.exe', '-NoProfile', '-Command', command], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

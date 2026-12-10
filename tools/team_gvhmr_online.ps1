@@ -153,6 +153,10 @@ function Expand-PinnedSource([IO.Stream]$InputFile, [string]$Stage) {
     } finally { $archive.Dispose() }
 }
 
+function Test-OnlineApproval([string]$Reply) {
+    return [string]::Equals(([string]$Reply).Trim(), 'YES', [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Confirm-OnlineSetup {
     Write-Host 'Team GVHMR Online: initial setup WILL use the network for the original runtime installer and four public checkpoints.'
     Write-Host 'Allow at least 32.4 GiB for the runtime installer, plus room for models and projects.'
@@ -165,7 +169,7 @@ function Confirm-OnlineSetup {
     if ([Console]::IsInputRedirected -or ![Environment]::UserInteractive) {
         throw 'Start the Team launcher in an interactive console; redirected approval is not accepted.'
     }
-    if ((Read-Host 'After reviewing, type YES to authorize online setup') -cne 'YES') {
+    if (!(Test-OnlineApproval (Read-Host 'After reviewing, type YES or yes to authorize online setup'))) {
         throw 'Network setup was not approved. No installer or download was started.'
     }
 }
