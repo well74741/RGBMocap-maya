@@ -1,10 +1,10 @@
-# GEM-X 团队试用：首次联网，免 SMPL-X 注册
+# GEM-X 团队试用：共享盘优先，免 SMPL-X 注册
 
-原有 `启动RGBMoCap.cmd` 是 **GVHMR 离线入口**。它需要维护者先提供离线运行素材和成员获准使用的模型，不会联网兜底。这个独立入口 `Start_Team_GEMX.cmd` 走的是 **GEM-X 首次联网安装**；它不修改原有入口、开发副本或个人数据。
+独立入口 `Start_Team_GEMX.cmd`（共享盘 `首次联网启动-GEMX.cmd`）首次安装优先取团队共享素材，缺失或未预置项用固定上游来源。**不是完整离线包。** 它不修改原有 GVHMR 入口、开发副本或个人数据。
 
 ## 成员怎样用
 
-1. 双击配好的 GEM-X 试用入口。仅首次需要可访问官方来源的网络。程序安装在成员自己的 `%LOCALAPPDATA%\RGBMoCapTeamGEMX\app`，不在共享盘运行。软件会展示供应方条款；使用者阅读并自行确认后，脚本才继续安装、下载并校验 GEM-X 的九份公开文件。**无须注册或导入 SMPL-X、SMPL-H、MANO；不会代替操作者接受条款。**
+1. 双击配好的 GEM-X 试用入口。首次需要能读共享盘并访问尚未预置项的官方来源。程序安装在成员自己的 `%LOCALAPPDATA%\RGBMoCapTeamGEMX\app`，不在共享盘运行。使用者自行阅读条款并确认后，脚本先校验并复制已预置的安装依赖和模型，缺项才从上游补齐。**无须注册或导入 SMPL-X、SMPL-H、MANO；不会代替操作者接受条款。**
 2. 就绪后自动打开桌面端。以后双击同一入口打开已就绪的本机程序，不重复安装、下载或确认。成员项目、缓存和模型留在本机。若公司设备管控或外网访问拦截，联系 IT，脚本不修改系统策略。
 3. 使用固定镜头、单个主要人物、无遮挡的短视频，选择 **GEM-X → 重建 3D 动作**。与 SMPL-X 的受注册人体模板不同，GEM-X 使用 SOMA Native77。它有自己的适用范围和模型条款。**这不是多人或移动镜头版。**
 4. 使用支持 Native77 的新版 **Maya Connect**。点桌面端的「发送到 Maya」，或者导出 **通用、Maya 兼容、T-pose 并添加前置 T 姿势**的 Native77 FBX 后从 Maya 面板导入。选择 AdvancedSkeleton 角色与目标层，再应用。重定向仍只处理身体控制器，不自动给手指写键。发送限定同机、同一用户；跨机请交付兼容 FBX。
@@ -13,9 +13,11 @@
 
 ## 维护者打包
 
-- **不要发布个人模型、运行时、缓存或许可证据。** 使用者在自己电脑通过脚本从项目现有的固定、校验过的官方来源取得依赖和模型。免注册并不等于模型没有许可。
-- 发布目录使用 `Start_Team_GEMX.cmd`、`tools/team_gemx.ps1`、`gemx-payload/source.zip` 和文档。ZIP 只能含一个 `RGBMoCap/` 源码顶层目录；不应包含安装好的运行时、`.setup`、模型或成员数据。始终保留源码许可、第三方声明和归属。
-- 确定并验收发布提交，构建源码 ZIP。将已独立校验的 ZIP SHA-256 写入**发布副本** `team_gemx.ps1` 的 `$approvedSourceSha256` 固定值。源码仓库的模板默认空值，不会启动未固定发行包。不要从成员侧下载件或与它同目录的任意校验文件自动导出信任。发布目录应只让维护者写入。
+- **只预置已核清分发条件的原始发行文件，不发布个人模型、已安装运行环境、整份缓存或凭证。** `gemx-payload/model-cache/` 使用模型在 `installer/gemx-models.json` 中规定的文件名。此入口只接受 GEM-X Body Pose／Body Motion／配套统计和 4 份 SOMA-X 文件。`vitpose.pth` 与 HumanArt YOLOX 检测器仍走其固定官方源；不把代码许可当作这两份权重的分发许可。
+- `gemx-payload/licenses/` 附上 GEM-X 的 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) 完整文本与 `Notice.txt`、SOMA-X 的原始 Apache-2.0 许可及已分发轮子的适用通知。维护者单独核清并固定三个模型许可文件的字节数和 SHA-256（`$approvedModelNotices`）。只有适用许可一起验证并在本机留档，入口才从共享盘导入对应的模型。
+- 启动器可复用相邻 GVHMR 批准的 `uv.exe`。原始 wheel 可放在 `gemx-payload/runtime-cache/wheels/<sha256>/<精确文件名>`，由基础或 GEM-X 的固定锁校验；潜在的媒体 `support/` 与上游引擎 `source/` 缓存也要求精确官方原包和独立分发核查。未预置的 Python、CUDA/PyTorch、媒体工具和含示例素材的上游 GEM-X ZIP 保持上游获取。能校验某个文件不代表可以发它。
+- 发布目录使用 `Start_Team_GEMX.cmd`、`tools/team_gemx.ps1`、`gemx-payload/source.zip` 和文档。ZIP 只能含一个 `RGBMoCap/` 源码顶层目录；不应包含安装好的运行时、`.setup`、模型或成员数据。保持原始许可和归属。
+- 将经独立检验的程序 ZIP SHA-256 写入**发布副本** `team_gemx.ps1` 的 `$approvedSourceSha256`。源码模板默认空值，不会运行未固定发行包。不要从同目录任意校验文件自动建立信任；发布目录应只让维护者写入。只更新外层缓存启动器时，可保留已经固定的程序 ZIP，使已有就绪安装无需迁移。
 - 先做试点验收：从全新成员本机目录验证实际首次安装、公开文件取得、真实视频重建、发送及 Maya 写入，确认后再推给组内日常使用。若只完成合成动作或模拟安装测试，应明确标为试用，不能把它称为完整端到端实机验收。
 
 原 GVHMR 离线部署方式见 [离线引导](OFFLINE_BODY.zh-CN.md)，GEM-X 模型与条款见 [GEM-X 指南](models/GEMX.md)。

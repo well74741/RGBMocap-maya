@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 # launcher before distribution. Do not calculate the pin from a member's ZIP or
 # trust a checksum file next to it. Empty is intentionally not a release.
 $approvedSourceSha256 = ''
+# A team cache release pins the unmodified notices alongside the assets it serves.
+$approvedModelNotices = @{}
 $distribution = Split-Path -Parent $PSScriptRoot
 
 # Exact public GEM-X allowlist. The official workflow listing can include RIFE.
@@ -148,17 +150,23 @@ function Expand-ApprovedSource([IO.Stream]$InputFile, [string]$Stage) {
     } finally { $archive.Dispose() }
 }
 
-function Confirm-ModelManifest([string]$StagedApp) {
+function Get-GemxModelPins([string]$StagedApp) {
     # A change to the pinned model catalog must be reviewed before publishing a new launcher.
-    $manifest = Get-Content -LiteralPath (Join-Path $StagedApp 'installer/gemx-models.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $path = Join-Path $StagedApp 'installer/gemx-models.json'
+    Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($path))
+    $null = Get-PlainItem $path $false
+    $manifest = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if (@($manifest.models).Count -ne $models.Count) { throw 'Unexpected GEM-X model manifest; ask the maintainer to review this release.' }
+    $pins = @{}
     foreach ($key in $models.Keys) {
         $rows = @($manifest.models | Where-Object { $_.key -ceq $key })
-        if ($rows.Count -ne 1 -or $rows[0].relative -cne $models[$key] -or
-            $rows[0].expected_sha256 -notmatch '\A[0-9a-f]{64}\z' -or $rows[0].download_url -notmatch '^https://') {
+        if ($rows.Count -ne 1 -or $rows[0].relative -cne $models[$key] -or $rows[0].minimum_bytes -le 0 -or
+            $rows[0].expected_sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $rows[0].download_url -notmatch '^https://') {
             throw "Unexpected GEM-X model contract for $key; ask the maintainer to review this release."
         }
+        $pins[$key] = $rows[0]
     }
+    return $pins
 }
 
 function Install-ApprovedSource {
@@ -176,7 +184,7 @@ function Install-ApprovedSource {
         $stage = (New-Item -ItemType Directory -Path (Join-Path $localRoot ('.s' + [Guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
         Expand-ApprovedSource $zip $stage
         $stagedApp = Join-Path $stage 'RGBMoCap'
-        Confirm-ModelManifest $stagedApp
+        $null = Get-GemxModelPins $stagedApp
         Write-Stamp (Join-Path $stagedApp '.rgbmocap-team-gemx-owner.json') 'team-gemx-owner'
         [IO.Directory]::Move($stagedApp, $app)
     } finally {
@@ -186,7 +194,8 @@ function Install-ApprovedSource {
 }
 
 function Confirm-GemxTerms {
-    Write-Host 'Team GEM-X is the opt-in online installation. Close RGB MoCap before proceeding.'
+    Write-Host 'Team GEM-X copies verified files from the team share first. Any missing files use upstream downloads.'
+    Write-Host 'This is not an offline installer. Close RGB MoCap before proceeding.'
     Write-Host 'Allow at least 32.4 GiB free for the base installer, in addition to GEM-X setup headroom and models (12 GiB temporary, about 7.11 GiB models).'
     Write-Host 'GEM-X requires a Turing or newer NVIDIA GPU and R580-series or newer driver.'
     Write-Host 'Review the same GEM-X source and weights, SOMA-X and detector terms as Setup_GEMX.cmd:'
@@ -194,7 +203,8 @@ function Confirm-GemxTerms {
     Write-Host 'https://huggingface.co/nvidia/GEM-X'
     Write-Host 'https://huggingface.co/nvidia/SOMA-X'
     Write-Host 'https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose'
-    if ([Console]::IsInputRedirected) { throw 'Open Start_Team_GEMX.cmd interactively to review the terms; redirected consent is not accepted.' }
+    Write-Host ('Copies of the team-cached model agreements and notices: ' + (Join-Path $distribution 'gemx-payload/licenses'))
+    if ([Console]::IsInputRedirected -or ![Environment]::UserInteractive) { throw 'Open Start_Team_GEMX.cmd interactively to review the terms; redirected consent is not accepted.' }
     if ((Read-Host 'After reviewing, type YES to continue with this online installation') -ine 'YES') {
         throw 'Operator did not confirm review. No online installation was started.'
     }
@@ -233,6 +243,141 @@ function Invoke-ModelCli([string]$Arguments) {
         throw "Model CLI ($Arguments) failed: $detail"
     }
     return $result
+}
+
+function Copy-GemxRuntimeCacheFile([string]$Source, [string]$Target, [long]$Bytes, [string]$Digest, [long]$KeepFree = 0) {
+    # All paths and hashes come from the release-pinned installer, never from
+    # files or checksums written into the share by a client.
+    $temporary = $null
+    try {
+        if ($Bytes -le 0 -or $Digest -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid runtime cache pin.' }
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Source))
+        $file = Get-PlainItem $Source $false -Optional
+        if (!$file) { return }
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Target))
+        if (Get-PlainItem $Target $false -Optional) { return }
+        if ($file.Length -ne $Bytes) { throw 'Shared file size does not match the release pin.' }
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Target))
+        if ($drive.AvailableFreeSpace -lt ($Bytes + $KeepFree)) { throw 'Not enough disk headroom to preseed this file.' }
+        $folder = [IO.Path]::GetDirectoryName($Target)
+        $null = [IO.Directory]::CreateDirectory($folder)
+        $temporary = Join-Path $folder ('.gemx-share-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::Copy($file.FullName, $temporary, $false)
+        if ((Get-Item -LiteralPath $temporary).Length -ne $Bytes -or
+            (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ine $Digest) {
+            throw 'Shared file SHA-256 did not match the release pin.'
+        }
+        [IO.File]::Move($temporary, $Target)
+        Write-Host ('Using verified team runtime file: ' + $file.Name)
+    } catch {
+        Write-Warning ('Cannot seed ' + [IO.Path]::GetFileName($Target) + '; upstream installer handles it: ' + $_.Exception.Message)
+    } finally {
+        if ($temporary -and [IO.File]::Exists($temporary)) {
+            try { [IO.File]::Delete($temporary) } catch { Write-Warning 'Temporary runtime copy could not be removed.' }
+        }
+    }
+}
+
+function Read-GemxInstallerLock([string]$Name) {
+    $path = Join-Path $app ('installer/' + $Name)
+    Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($path))
+    $null = Get-PlainItem $path $false
+    return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
+    $share = Join-Path $distribution 'gemx-payload/runtime-cache'
+    $setup = Join-Path $app '.setup'
+    $files = @{}
+    if ($Stage -ceq 'base') {
+        $pin = Read-GemxInstallerLock 'runtime-lock.json'
+        $headroom = [long]$pin.fresh_free_bytes_required
+        # uv is already approved and shared by the GVHMR installer next door.
+        if ($pin.uv_version -ceq '0.13.1') {
+            $uv = Join-Path (Split-Path -Parent $distribution) 'payload/support-cache/uv.exe'
+            Copy-GemxRuntimeCacheFile $uv (Join-Path $setup 'bootstrap-git/uv.exe') 32095024 $pin.uv_sha256
+        }
+        $media = Read-GemxInstallerLock 'git-support-lock.json'
+        foreach ($entry in @(@('blender','blender-4.5.0.zip'), @('ffmpeg','ffmpeg-7.1.1.zip'))) {
+            $row = $media.($entry[0]); $name = $entry[1]
+            Copy-GemxRuntimeCacheFile (Join-Path $share "support/$name") (Join-Path $setup "bootstrap-git/support-downloads/$name") $row.bytes $row.sha256 $headroom
+        }
+        $packages = @($pin.groups | ForEach-Object { $_.packages })
+    } else {
+        $pin = Read-GemxInstallerLock 'gemx-runtime-lock.json'
+        $headroom = 12GB # setup_gemx.py still enforces its own preflight.
+        if ($pin.source.commit -cmatch '\A[0-9a-f]{40}\z') {
+            $name = 'gem-x-' + $pin.source.commit + '.zip'
+            Copy-GemxRuntimeCacheFile (Join-Path $share "source/$name") (Join-Path $setup "gemx-downloads/$name") $pin.source.bytes $pin.source.sha256 $headroom
+        }
+        $packages = @($pin.packages)
+    }
+    $wheelRoot = Join-Path $share 'wheels'
+    try {
+        Confirm-DirectoryPath $wheelRoot
+        if (!(Get-PlainItem $wheelRoot $true -Optional)) { return }
+        foreach ($item in (Get-ChildItem -LiteralPath $wheelRoot -Directory)) {
+            if ($item.Name -cmatch '\A[0-9a-f]{64}\z') { $files[$item.Name] = $true }
+        }
+    } catch {
+        Write-Warning ('Optional shared wheel cache unavailable: ' + $_.Exception.Message)
+        return
+    }
+    $seen = @{}
+    foreach ($row in $packages) {
+        if (!$row.url -or $row.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or !$files.ContainsKey($row.sha256) -or
+            $row.filename -cnotmatch '\A[a-zA-Z0-9_.+-]+\.whl\z') { continue }
+        $relative = $row.sha256 + '/' + $row.filename
+        if ($seen.ContainsKey($relative)) { continue }; $seen[$relative] = $true
+        $local = if ($Stage -ceq 'base') { 'downloads/' + $relative } else { 'gemx-downloads/' + $row.filename }
+        Copy-GemxRuntimeCacheFile (Join-Path $wheelRoot $relative) (Join-Path $setup $local) $row.bytes $row.sha256 $headroom
+    }
+}
+
+function Install-GemxNotices([string]$Key) {
+    $names = switch -CaseSensitive ($Key) {
+        { $_ -cin @('gemx_pose','gemx_motion','gemx_stats') } { 'GEM-X-NVIDIA-Open-Model-License.txt'; 'Notice.txt' }
+        { $_ -cin @('gemx_soma_neutral','gemx_soma_rig','gemx_soma_transforms','gemx_soma_correctives') } { 'SOMA-X-LICENSE.txt' }
+        default { return $false }
+    }
+    foreach ($name in $names) {
+        $pin = $approvedModelNotices[$name]
+        if (!$pin -or $pin.bytes -le 0 -or $pin.bytes -gt 1MB -or $pin.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { return $false }
+        $source = Join-Path $distribution ('gemx-payload/licenses/' + $name)
+        $local = Join-Path $app ('.setup/team-gemx-notices/' + $name)
+        Copy-GemxRuntimeCacheFile $source $local $pin.bytes $pin.sha256
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($local))
+        $file = Get-PlainItem $local $false -Optional
+        if (!$file -or $file.Length -ne $pin.bytes -or
+            (Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash -ine $pin.sha256) { return $false }
+    }
+    return $true
+}
+
+function Import-SharedGemxModel([string]$Key, $Pin, [string]$Target) {
+    $path = Join-Path $distribution ('gemx-payload/model-cache/' + [IO.Path]::GetFileName($models[$Key]))
+    try {
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($path))
+        $file = Get-PlainItem $path $false -Optional
+        if (!$file) { return $false }
+        if ($file.Length -ne $Pin.minimum_bytes) { throw 'Shared file does not match the release size.' }
+        if (!(Install-GemxNotices $Key)) { throw 'Provider notices for this shared file are not pinned or available.' }
+        if (Get-PlainItem (Join-Path $file.DirectoryName 'LICENSE.txt') $false -Optional) {
+            # The generic model importer copies an adjacent LICENSE.txt into the
+            # model directory. Different providers have separate notices here.
+            throw 'Put provider licenses under gemx-payload/licenses, not beside model weights.'
+        }
+        Write-Host "Importing $Key from the team share (copy and SHA-256 check)..."
+        $result = Invoke-ModelCli ('import {0} "{1}"' -f $Key, $file.FullName)
+        if ($result.key -cne $Key) { throw 'Model CLI did not confirm import.' }
+        return $true
+    } catch {
+        if ((Get-PlainItem $Target $false -Optional) -or (Get-PlainItem ($Target + '.receipt.json') $false -Optional)) {
+            throw "Import left local state that will not be overwritten: $Target. $($_.Exception.Message)"
+        }
+        Write-Warning ("Cannot use shared $Key; trying its pinned upstream source: " + $_.Exception.Message)
+        return $false
+    }
 }
 
 function Get-MissingGemxModels {
@@ -293,7 +438,8 @@ try {
         $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
         $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
         if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
-            Write-Host 'Installing the base runtime with the official online installer...'
+            Use-GemxRuntimeCache 'base'
+            Write-Host 'Installing the base runtime with the official installer (shared cache or upstream)...'
             $code = Invoke-AppBatch 'install.cmd' '--verify-all'
             if ($code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
                 throw "Official install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun this launcher."
@@ -303,6 +449,7 @@ try {
         $runtimeCheck = '-I -X utf8 -B -c "import os, sys; sys.path.insert(0, os.getcwd()); from mocap.gemx_runtime import configuration; configuration()"'
         $runtime = Get-PlainItem (Join-Path $app '.setup/gemx-runtime.json') $false -Optional
         if (!$runtime -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
+            Use-GemxRuntimeCache 'gemx'
             # Official Setup_GEMX.cmd calls this same verified installer after its Y/N gate.
             $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
             $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'
@@ -320,8 +467,11 @@ try {
                 throw "Existing GEM-X file or receipt is not ready and will not be replaced: $target. Verify/import it with the official Model Manager, or move it aside yourself and retry."
             }
         }
+        $modelPins = Get-GemxModelPins $app
         foreach ($key in $missing) {
-            Write-Host "Downloading public GEM-X model: $key"
+            $target = Join-Path $app ('models/' + $models[$key])
+            if (Import-SharedGemxModel $key $modelPins[$key] $target) { continue }
+            Write-Host "Downloading GEM-X model from its pinned upstream source: $key"
             $result = Invoke-ModelCli "download $key"
             if ($result.key -cne $key) { throw "Model CLI did not confirm download of $key." }
         }
