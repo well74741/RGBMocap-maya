@@ -405,8 +405,9 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
 }
 function Install-GemxNotices([string]$Key) {
     $names = switch -CaseSensitive ($Key) {
-        { $_ -cin @('gemx_pose','gemx_motion','gemx_stats') } { 'GEM-X-NVIDIA-Open-Model-License.txt'; 'Notice.txt' }
+        { $_ -cin @('gemx_pose','gemx_motion','gemx_stats','gemx_observations') } { 'GEM-X-NVIDIA-Open-Model-License.txt'; 'Notice.txt' }
         { $_ -cin @('gemx_soma_neutral','gemx_soma_rig','gemx_soma_transforms','gemx_soma_correctives') } { 'SOMA-X-LICENSE.txt' }
+        'gemx_detector' { 'YOLOX-HumanArt-LICENSE-Apache-2.0.txt'; 'YOLOX-HumanArt-NOTICE.txt' }
         default { return $false }
     }
     foreach ($name in $names) {

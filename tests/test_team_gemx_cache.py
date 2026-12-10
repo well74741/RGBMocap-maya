@@ -143,10 +143,10 @@ Write-Host ('REUSED=' + $again)
         notice = b'provider attribution fixture'
         file = self.payload/'model-cache/body.ckpt'
         self.put(file, data)
-        self.put(self.payload/'model-cache/observations.pth', data)
+        self.put(self.payload/'model-cache/detector.onnx', data)
         self.put(self.payload/'licenses/GEM-X-NVIDIA-Open-Model-License.txt', license_data)
         code = r'''
-$models = @{gemx_pose='gemx/body.ckpt'; gemx_observations='gemx/observations.pth'}
+$models = @{gemx_pose='gemx/body.ckpt'; gemx_detector='gemx/detector.onnx'}
 $approvedModelNotices = @{}
 ($env:QA_NOTICES | ConvertFrom-Json).PSObject.Properties | ForEach-Object {$approvedModelNotices[$_.Name]=$_.Value}
 $pin = @{minimum_bytes=[long]$env:QA_MODEL_BYTES}
@@ -165,7 +165,7 @@ if ($env:QA_MODE -eq 'tainted') {
 } elseif ($env:QA_MODE -eq 'allowed') {
     if (!(Import-SharedGemxModel 'gemx_pose' $pin $target) -or !$attempted) { throw 'Expected validated model share import' }
     $attempted = $false
-    if ((Import-SharedGemxModel 'gemx_observations' $pin $target) -or $attempted) { throw 'Held-back weights must stay upstream' }
+    if ((Import-SharedGemxModel 'gemx_detector' $pin $target) -or $attempted) { throw 'Weights without their own notices must stay upstream' }
 } else {
     if ((Import-SharedGemxModel 'gemx_pose' $pin $target) -or $attempted) { throw 'Wrongly imported weights without notices' }
 }

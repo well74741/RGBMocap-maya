@@ -13,8 +13,8 @@
 
 ## 维护者打包
 
-- **只预置已核清分发条件的原始发行文件，不发布个人模型、已安装运行环境、整份缓存或凭证。** `gemx-payload/model-cache/` 使用模型在 `installer/gemx-models.json` 中规定的文件名。此入口只接受 GEM-X Body Pose／Body Motion／配套统计和 4 份 SOMA-X 文件。`vitpose.pth` 与 HumanArt YOLOX 检测器仍走其固定官方源；不把代码许可当作这两份权重的分发许可。
-- `gemx-payload/licenses/` 附上 GEM-X 的 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) 完整文本与 `Notice.txt`、SOMA-X 的原始 Apache-2.0 许可及已分发轮子的适用通知。维护者单独核清并固定三个模型许可文件的字节数和 SHA-256（`$approvedModelNotices`）。只有适用许可一起验证并在本机留档，入口才从共享盘导入对应的模型。
+- **只预置原始发行文件，不发布个人模型、已安装运行环境、整份缓存或凭证。** `gemx-payload/model-cache/` 使用模型在 `installer/gemx-models.json` 中规定的文件名；入口只按这份清单接收文件，不按目录里出现的任意文件名导入。九份文件全部来自固定版本的上游发行：四份 NVIDIA GEM-X（含 ViTPose）与四份 SOMA-X 按各自许可声明，HumanArt 检测器附 OpenMMLab 的 Apache-2.0 许可与来源说明。
+- `gemx-payload/licenses/` 附上 GEM-X 的 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) 完整文本与 `Notice.txt`、SOMA-X 的原始 Apache-2.0 许可及已分发轮子的适用通知。维护者固定每份许可文件的字节数和 SHA-256（`$approvedModelNotices`）。只有适用许可一起验证并在本机留档，入口才从共享盘导入对应的模型。
 - 启动器可复用相邻 GVHMR 批准的 `uv.exe`。原始 wheel 可放在 `gemx-payload/runtime-cache/wheels/<sha256>/<精确文件名>`，由基础或 GEM-X 的固定锁校验；潜在的媒体 `support/` 与上游引擎 `source/` 缓存也要求精确官方原包和独立分发核查。未预置的 Python、CUDA/PyTorch、媒体工具和含示例素材的上游 GEM-X ZIP 保持上游获取。能校验某个文件不代表可以发它。
 - 发布目录使用 `Start_Team_GEMX.cmd`、`tools/team_gemx.ps1`、`gemx-payload/source.zip` 和文档。ZIP 只能含一个 `RGBMoCap/` 源码顶层目录；不应包含安装好的运行时、`.setup`、模型或成员数据。保持原始许可和归属。
 - 将经独立检验的程序 ZIP SHA-256 写入**发布副本** `team_gemx.ps1` 的 `$approvedSourceSha256`。源码模板默认空值，不会运行未固定发行包。不要从同目录任意校验文件自动建立信任；发布目录应只让维护者写入。只更新外层缓存启动器时，可保留已经固定的程序 ZIP，使已有就绪安装无需迁移。
