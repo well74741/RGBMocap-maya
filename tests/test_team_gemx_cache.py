@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'tools/team_gemx.ps1'
 PRELUDE = r'''
@@ -14,8 +15,8 @@ $ErrorActionPreference = 'Stop'
 $errors = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:QA_GEMX_SCRIPT,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-$names = @('Get-PlainItem','Confirm-DirectoryPath','Copy-GemxRuntimeCacheFile','Read-GemxInstallerLock',
-           'Use-GemxRuntimeCache','Install-GemxNotices','Import-SharedGemxModel')
+$names = @('Get-PlainItem','Confirm-DirectoryPath','Copy-GemxRuntimeCacheFile','Install-GemxPythonHome',
+           'Read-GemxInstallerLock','Use-GemxRuntimeCache','Install-GemxNotices','Import-SharedGemxModel')
 $defs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names },$false))
 if ($defs.Count -ne $names.Count) { throw 'Cache helpers are missing' }
 . ([scriptblock]::Create(($defs | ForEach-Object {$_.Extent.Text}) -join "`n"))
@@ -49,7 +50,7 @@ class GemxCacheTests(unittest.TestCase):
         env = {**os.environ, 'QA_GEMX_SCRIPT': str(SCRIPT), 'QA_GEMX_APP': str(self.app),
                'QA_GEMX_SHARE': str(self.share), **extra}
         result = subprocess.run(['powershell.exe','-NoProfile','-Command', PRELUDE+code+'\nexit 0\n'], env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=40)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout)
         return result.stdout
 
@@ -81,6 +82,60 @@ class GemxCacheTests(unittest.TestCase):
         self.put(self.app/'.setup/downloads'/relative, b'kept for the official installer to verify')
         run()
         self.assertEqual((self.app/'.setup/downloads'/relative).read_bytes(), b'kept for the official installer to verify')
+
+    def test_gemx_stage_reports_whether_the_share_is_complete(self):
+        if shutil.disk_usage(self.root).free < 13*1024**3:
+            self.skipTest('Production GEM-X setup keeps 12 GiB of disk headroom')
+        present = pin(b'w', filename='a-1.0-py3-none-any.whl', url='https://example.invalid/a')
+        absent = pin(b'm', filename='b-1.0-py3-none-any.whl', url='https://example.invalid/b')
+        source = b'official engine source asset'
+        self.lock('gemx-runtime-lock.json', {'packages':[present, absent], 'source':pin(source, commit='3'*40)})
+        cache = self.payload/'runtime-cache'
+        self.put(cache/'wheels'/Path(present['sha256'])/present['filename'], b'w')
+        self.put(cache/'source'/('gem-x-'+'3'*40+'.zip'), source)
+        code = "$ok = Use-GemxRuntimeCache 'gemx'\nWrite-Host ('RESULT=' + $ok)\n"
+        self.assertIn(b'RESULT=False', b' '.join(self.run_ps(code).split()))
+        self.assertIn(b'fetches it: b-1.0-py3-none-any.whl', self.run_ps(code))  # names the file it cannot serve
+        self.put(cache/'wheels'/Path(absent['sha256'])/absent['filename'], b'm')
+        self.assertIn(b'RESULT=True', b' '.join(self.run_ps(code).split()))
+        self.put(cache/'wheels'/Path(absent['sha256'])/absent['filename'], b'M')  # same size, other bytes
+        self.assertIn(b'RESULT=True', b' '.join(self.run_ps(code).split()))  # the installer still verifies
+        self.assertEqual((self.app/'.setup/gemx-downloads'/absent['filename']).read_bytes(), b'm')
+
+    def test_private_python_archive_is_unpacked_and_version_checked(self):
+        seed = Path('D:/RGBMoCap-Offline-Seed/.setup/python/cpython-3.10.22-windows-x86_64-none')
+        if not (seed/'python.exe').is_file():
+            self.skipTest('No local verified private Python build to package')
+        name = 'cpython-3.10.22-windows-x86_64-none'
+        archive = self.payload/'offline-seed/python'/(name+'.zip')
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+            for path in sorted(seed.rglob('*')):
+                if path.is_file():
+                    z.write(path, path.relative_to(seed))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        code = r'''
+$wrong = Install-GemxPythonHome $env:QA_NAME '3.10.22' ('0'*64) $env:QA_BYTES
+Write-Host ('WRONGDIGEST=' + $wrong)
+$first = Install-GemxPythonHome $env:QA_NAME '3.10.22' $env:QA_SHA $env:QA_BYTES
+Write-Host ('FIRST=' + $first)
+$again = Install-GemxPythonHome $env:QA_NAME '3.10.22' $env:QA_SHA $env:QA_BYTES
+Write-Host ('REUSED=' + $again)
+'''
+        env = dict(QA_NAME=name, QA_SHA=digest, QA_BYTES=str(archive.stat().st_size))
+        out = b' '.join(self.run_ps(code, **env).split())
+        self.assertIn(b'WRONGDIGEST=False', out)
+        self.assertIn(b'FIRST=True', out)
+        self.assertIn(b'REUSED=True', out)
+        self.assertTrue((self.app/'.setup/python'/name/'python.exe').is_file())
+        other = self.root/'other app'
+        mismatch = "$mismatch = Install-GemxPythonHome $env:QA_NAME '3.9.1' $env:QA_SHA $env:QA_BYTES; Write-Host ('VERSION=' + $mismatch)"
+        out = b' '.join(self.run_ps(mismatch, QA_GEMX_APP=str(other), **env).split())
+        self.assertIn(b'VERSION=False', out)
+        self.assertFalse((other/'.setup/python'/name).exists())
+        if (other/'.setup/python').is_dir():
+            self.assertFalse(list((other/'.setup/python').glob('*.gemx-python-*')))
+            self.assertFalse(list((other/'.setup/python').glob('*.gemx-partial')))
 
     def test_model_share_needs_matching_notices_and_preserves_failed_local_import(self):
         data = b'not a real model'

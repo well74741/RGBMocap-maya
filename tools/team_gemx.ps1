@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $approvedSourceSha256 = ''
 # A team cache release pins the unmodified notices alongside the assets it serves.
 $approvedModelNotices = @{}
+# Same discipline for the private CPython archives served by the team cache.
+$approvedPythonBuilds = @{}
 $distribution = Split-Path -Parent $PSScriptRoot
 
 # Exact public GEM-X allowlist. The official workflow listing can include RIFE.
@@ -210,7 +212,7 @@ function Confirm-GemxTerms {
     }
 }
 
-function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture) {
+function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture, [switch]$Offline) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $start.WorkingDirectory = $app
     $start.UseShellExecute = $false
@@ -219,6 +221,11 @@ function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Cap
     $start.EnvironmentVariables['TEMP'] = $tempDir
     $start.EnvironmentVariables['TMP'] = $tempDir
     $start.EnvironmentVariables.Remove('ERRORLEVEL')
+    if ($Offline) {
+        # The shipped bootstrap still runs "uv python install"; the seeded build is
+        # already in place, so forbid uv from reaching the network for it.
+        $start.EnvironmentVariables['UV_OFFLINE'] = '1'
+    }
     $process = [Diagnostics.Process]::Start($start)
     try {
         $output = if ($Capture) { $process.StandardOutput.ReadToEnd() }
@@ -227,10 +234,10 @@ function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Cap
     } finally { $process.Dispose() }
 }
 
-function Invoke-AppBatch([string]$Name, [string]$Arguments = '') {
+function Invoke-AppBatch([string]$Name, [string]$Arguments = '', [switch]$Offline) {
     $null = Get-PlainItem (Join-Path $app $Name) $false
     # Fixed command tokens only, with a local working directory (no CALL or path re-parsing).
-    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments").Code
+    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments" -Offline:$Offline).Code
 }
 
 function Invoke-ModelCli([string]$Arguments) {
@@ -253,9 +260,9 @@ function Copy-GemxRuntimeCacheFile([string]$Source, [string]$Target, [long]$Byte
         if ($Bytes -le 0 -or $Digest -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid runtime cache pin.' }
         Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Source))
         $file = Get-PlainItem $Source $false -Optional
-        if (!$file) { return }
+        if (!$file) { return $false }
         Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Target))
-        if (Get-PlainItem $Target $false -Optional) { return }
+        if (Get-PlainItem $Target $false -Optional) { return $true }
         if ($file.Length -ne $Bytes) { throw 'Shared file size does not match the release pin.' }
         $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Target))
         if ($drive.AvailableFreeSpace -lt ($Bytes + $KeepFree)) { throw 'Not enough disk headroom to preseed this file.' }
@@ -269,8 +276,10 @@ function Copy-GemxRuntimeCacheFile([string]$Source, [string]$Target, [long]$Byte
         }
         [IO.File]::Move($temporary, $Target)
         Write-Host ('Using verified team runtime file: ' + $file.Name)
+        return $true
     } catch {
         Write-Warning ('Cannot seed ' + [IO.Path]::GetFileName($Target) + '; upstream installer handles it: ' + $_.Exception.Message)
+        return $false
     } finally {
         if ($temporary -and [IO.File]::Exists($temporary)) {
             try { [IO.File]::Delete($temporary) } catch { Write-Warning 'Temporary runtime copy could not be removed.' }
@@ -285,22 +294,75 @@ function Read-GemxInstallerLock([string]$Name) {
     return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
-function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
-    $share = Join-Path $distribution 'gemx-payload/runtime-cache'
+function Install-GemxPythonHome([string]$Name, [string]$Version, [string]$Digest, [long]$Bytes) {
+    # One verified archive per private build: quick over the network, unpacked
+    # locally so no member runs an interpreter that another machine can change.
+    $seed = Join-Path $distribution 'gemx-payload/offline-seed'
     $setup = Join-Path $app '.setup'
+    $target = Join-Path $setup ('python/' + $Name)
+    $archive = $null
+    $staging = $null
+    try {
+        if ($Bytes -le 0 -or $Digest -cnotmatch '\A[0-9a-f]{64}\z') { return $false }
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($target))
+        if (Get-PlainItem $target $true -Optional) { return $true }
+        $source = Join-Path $seed ('python/' + $Name + '.zip')
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($source))
+        $file = Get-PlainItem $source $false -Optional
+        if (!$file) { return $false }
+        if ($file.Length -ne $Bytes) { throw 'Shared Python archive size does not match the release pin.' }
+        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))
+        if ($drive.AvailableFreeSpace -lt ($Bytes * 6)) { throw 'Not enough disk headroom for the private Python build.' }
+        $null = [IO.Directory]::CreateDirectory((Join-Path $setup 'python'))
+        $archive = Join-Path $setup ('python/.gemx-python-' + [Guid]::NewGuid().ToString('N') + '.zip')
+        [IO.File]::Copy($file.FullName, $archive, $false)
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $Digest) {
+            throw 'Shared Python archive SHA-256 did not match the release pin.'
+        }
+        $staging = $target + '.gemx-partial'
+        if ([IO.Directory]::Exists($staging)) { [IO.Directory]::Delete($staging, $true) }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
+        $reported = [string](& (Join-Path $staging 'python.exe') -I -c "import sys; print('%d.%d.%d' % sys.version_info[:3])")
+        if ($LASTEXITCODE -ne 0 -or $reported.Trim() -cne $Version) { throw 'The unpacked private Python build did not run.' }
+        [IO.Directory]::Move($staging, $target)
+        Write-Host ('Seeded private Python ' + $Version + ' from the team share.')
+        return $true
+    } catch {
+        Write-Warning ('Cannot seed private Python ' + $Version + '; upstream setup handles it: ' + $_.Exception.Message)
+        return $false
+    } finally {
+        if ($archive -and [IO.File]::Exists($archive)) {
+            try { [IO.File]::Delete($archive) } catch { Write-Warning 'Temporary Python archive could not be removed.' }
+        }
+        if ($staging -and [IO.Directory]::Exists($staging)) {
+            try { [IO.Directory]::Delete($staging, $true) } catch { Write-Warning 'Temporary Python copy could not be removed.' }
+        }
+    }
+}
+function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
+    # $true means every pinned input is now local, so the official installer can
+    # run with no network access at all.
+    $share = Join-Path $distribution 'gemx-payload/runtime-cache'
+    $seed = Join-Path $distribution 'gemx-payload/offline-seed'
+    $setup = Join-Path $app '.setup'
+    $ok = $true
     $files = @{}
     if ($Stage -ceq 'base') {
         $pin = Read-GemxInstallerLock 'runtime-lock.json'
         $headroom = [long]$pin.fresh_free_bytes_required
-        # uv is already approved and shared by the GVHMR installer next door.
         if ($pin.uv_version -ceq '0.13.1') {
             $uv = Join-Path (Split-Path -Parent $distribution) 'payload/support-cache/uv.exe'
-            Copy-GemxRuntimeCacheFile $uv (Join-Path $setup 'bootstrap-git/uv.exe') 32095024 $pin.uv_sha256
-        }
+            $ok = (Copy-GemxRuntimeCacheFile $uv (Join-Path $setup 'bootstrap-git/uv.exe') 32095024 $pin.uv_sha256) -and $ok
+        } else { $ok = $false }
         $media = Read-GemxInstallerLock 'git-support-lock.json'
         foreach ($entry in @(@('blender','blender-4.5.0.zip'), @('ffmpeg','ffmpeg-7.1.1.zip'))) {
             $row = $media.($entry[0]); $name = $entry[1]
-            Copy-GemxRuntimeCacheFile (Join-Path $share "support/$name") (Join-Path $setup "bootstrap-git/support-downloads/$name") $row.bytes $row.sha256 $headroom
+            $ok = (Copy-GemxRuntimeCacheFile (Join-Path $share "support/$name") (Join-Path $setup "bootstrap-git/support-downloads/$name") $row.bytes $row.sha256 $headroom) -and $ok
+        }
+        foreach ($name in $approvedPythonBuilds.Keys) {
+            $row = $approvedPythonBuilds[$name]
+            $ok = (Install-GemxPythonHome $name $row.version $row.sha256 $row.bytes) -and $ok
         }
         $packages = @($pin.groups | ForEach-Object { $_.packages })
     } else {
@@ -308,32 +370,37 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
         $headroom = 12GB # setup_gemx.py still enforces its own preflight.
         if ($pin.source.commit -cmatch '\A[0-9a-f]{40}\z') {
             $name = 'gem-x-' + $pin.source.commit + '.zip'
-            Copy-GemxRuntimeCacheFile (Join-Path $share "source/$name") (Join-Path $setup "gemx-downloads/$name") $pin.source.bytes $pin.source.sha256 $headroom
-        }
+            $ok = (Copy-GemxRuntimeCacheFile (Join-Path $share "source/$name") (Join-Path $setup "gemx-downloads/$name") $pin.source.bytes $pin.source.sha256 $headroom) -and $ok
+        } else { $ok = $false }
         $packages = @($pin.packages)
     }
     $wheelRoot = Join-Path $share 'wheels'
     try {
-        Confirm-DirectoryPath $wheelRoot
-        if (!(Get-PlainItem $wheelRoot $true -Optional)) { return }
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($wheelRoot))
+        if (!(Get-PlainItem $wheelRoot $true -Optional)) { return $false }
         foreach ($item in (Get-ChildItem -LiteralPath $wheelRoot -Directory)) {
             if ($item.Name -cmatch '\A[0-9a-f]{64}\z') { $files[$item.Name] = $true }
         }
     } catch {
-        Write-Warning ('Optional shared wheel cache unavailable: ' + $_.Exception.Message)
-        return
+        Write-Warning ('Shared wheel cache unavailable: ' + $_.Exception.Message)
+        return $false
     }
     $seen = @{}
     foreach ($row in $packages) {
-        if (!$row.url -or $row.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or !$files.ContainsKey($row.sha256) -or
-            $row.filename -cnotmatch '\A[a-zA-Z0-9_.+-]+\.whl\z') { continue }
+        if (!$row.url) { continue } # Locally assembled wheels travel inside the release itself.
+        if ($row.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or !$files.ContainsKey($row.sha256) -or
+            $row.filename -cnotmatch '\A[a-zA-Z0-9_.+-]+\.whl\z') {
+            Write-Warning ('Not in the team share; the official installer fetches it: ' + $row.filename)
+            $ok = $false
+            continue
+        }
         $relative = $row.sha256 + '/' + $row.filename
         if ($seen.ContainsKey($relative)) { continue }; $seen[$relative] = $true
         $local = if ($Stage -ceq 'base') { 'downloads/' + $relative } else { 'gemx-downloads/' + $row.filename }
-        Copy-GemxRuntimeCacheFile (Join-Path $wheelRoot $relative) (Join-Path $setup $local) $row.bytes $row.sha256 $headroom
+        $ok = (Copy-GemxRuntimeCacheFile (Join-Path $wheelRoot $relative) (Join-Path $setup $local) $row.bytes $row.sha256 $headroom) -and $ok
     }
+    return $ok
 }
-
 function Install-GemxNotices([string]$Key) {
     $names = switch -CaseSensitive ($Key) {
         { $_ -cin @('gemx_pose','gemx_motion','gemx_stats') } { 'GEM-X-NVIDIA-Open-Model-License.txt'; 'Notice.txt' }
@@ -345,7 +412,7 @@ function Install-GemxNotices([string]$Key) {
         if (!$pin -or $pin.bytes -le 0 -or $pin.bytes -gt 1MB -or $pin.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { return $false }
         $source = Join-Path $distribution ('gemx-payload/licenses/' + $name)
         $local = Join-Path $app ('.setup/team-gemx-notices/' + $name)
-        Copy-GemxRuntimeCacheFile $source $local $pin.bytes $pin.sha256
+        if (!(Copy-GemxRuntimeCacheFile $source $local $pin.bytes $pin.sha256)) { return $false }
         Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($local))
         $file = Get-PlainItem $local $false -Optional
         if (!$file -or $file.Length -ne $pin.bytes -or
@@ -438,9 +505,18 @@ try {
         $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
         $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
         if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
-            Use-GemxRuntimeCache 'base'
-            Write-Host 'Installing the base runtime with the official installer (shared cache or upstream)...'
-            $code = Invoke-AppBatch 'install.cmd' '--verify-all'
+            $offlineBase = Use-GemxRuntimeCache 'base'
+            $assetsRoot = Join-Path $distribution 'gemx-payload/offline-seed/assets'
+            $installArgs = '--verify-all'
+            if ($offlineBase) {
+                # Every pinned input is local: prove it by refusing any fallback download.
+                $null = Get-PlainItem $assetsRoot $true
+                $installArgs = '--offline --assets-root "' + $assetsRoot + '"'
+                Write-Host 'Installing the base runtime entirely from the team share (no internet access needed)...'
+            } else {
+                Write-Host 'Installing the base runtime with the official installer (shared cache or upstream)...'
+            }
+            $code = Invoke-AppBatch 'install.cmd' $installArgs -Offline:$offlineBase
             if ($code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
                 throw "Official install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun this launcher."
             }
@@ -449,7 +525,9 @@ try {
         $runtimeCheck = '-I -X utf8 -B -c "import os, sys; sys.path.insert(0, os.getcwd()); from mocap.gemx_runtime import configuration; configuration()"'
         $runtime = Get-PlainItem (Join-Path $app '.setup/gemx-runtime.json') $false -Optional
         if (!$runtime -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
-            Use-GemxRuntimeCache 'gemx'
+            if (!(Use-GemxRuntimeCache 'gemx')) {
+                Write-Host 'Some GEM-X inputs are not in the team share; the official setup fetches only those.'
+            }
             # Official Setup_GEMX.cmd calls this same verified installer after its Y/N gate.
             $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
             $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'
