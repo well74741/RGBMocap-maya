@@ -11,6 +11,12 @@
 
 需要 Windows x64、Turing 或更新的 NVIDIA GPU、R580 或以上驱动和兼容 OpenGL。初始化桌面端和 GEM-X 需要额外磁盘空间（基础环境约 32.4 GiB 预检，GEM-X 准备需要另留空间，模型约 7.1 GiB；项目和缓存另计），建议预留 **60 GiB** 以上。
 
+## Maya 内一键
+
+共享盘 `RGBMoCap/Maya启动代码.txt` 现在直接调用 `maya_tools/rgbmocap_team_launch.py`：已部署的机器打开面板；未部署的机器自动拉起共享盘上的安装入口，装好后面板自动打开。首次仍需操作者在安装窗口里自行确认一次上游条款。
+
+引擎可以预构建（`gemx-payload/engine/gemx-engine-*.zip`）：启动器把它解压到本机、按本机路径重写 `pyvenv.cfg`、从 `runtime_exmr` 补回同源 CUDA DLL，再运行官方 `installer/verify_gemx.py` 校验后才登记。校验不过就回退到本机安装。成员不执行 pip。
+
 ## 维护者打包
 
 - **只预置原始发行文件，不发布个人模型、已安装运行环境、整份缓存或凭证。** `gemx-payload/model-cache/` 使用模型在 `installer/gemx-models.json` 中规定的文件名；入口只按这份清单接收文件，不按目录里出现的任意文件名导入。九份文件全部来自固定版本的上游发行：四份 NVIDIA GEM-X（含 ViTPose）与四份 SOMA-X 按各自许可声明，HumanArt 检测器附 OpenMMLab 的 Apache-2.0 许可与来源说明。

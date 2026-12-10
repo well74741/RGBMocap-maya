@@ -11,6 +11,8 @@ $approvedSourceSha256 = ''
 $approvedModelNotices = @{}
 # Same discipline for the private CPython archives served by the team cache.
 $approvedPythonBuilds = @{}
+# A pre-built engine archive served by the team cache, verified on the member PC.
+$approvedEngine = @{}
 $distribution = Split-Path -Parent $PSScriptRoot
 
 # Exact public GEM-X allowlist. The official workflow listing can include RIFE.
@@ -403,6 +405,121 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
     }
     return $ok
 }
+function Get-GemxIdentity([string]$AppRoot) {
+    # Mirrors mocap/gemx_runtime.identity(): the three setup files, in order.
+    $parts = @('installer/gemx-runtime-lock.json', 'tools/setup_gemx.py', 'installer/verify_gemx.py')
+    $text = ''
+    foreach ($name in $parts) {
+        $path = Join-Path $AppRoot $name
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($path))
+        $null = Get-PlainItem $path $false
+        $text += (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $bytes = [Text.Encoding]::ASCII.GetBytes($text)
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($hasher.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant() }
+    finally { $hasher.Dispose() }
+}
+
+function Repair-GemxVenv([string]$Folder, [string]$AppRoot) {
+    # The archive was built elsewhere, so rebind the venv to this installation
+    # and restore the CUDA DLLs that the build hard-linked into place.
+    $base = Join-Path $AppRoot 'runtime_exmr'
+    $venv = Join-Path $Folder 'pyvenv.cfg'
+    $lines = @(Get-Content -LiteralPath $venv -Encoding UTF8)
+    $seen = @{}
+    $rebuilt = foreach ($line in $lines) {
+        $key = ($line -split '=', 2)[0].Trim()
+        switch -CaseSensitive ($key) {
+            'home' { $seen['home'] = $true; "home = $base" }
+            'executable' { $seen['executable'] = $true; "executable = $(Join-Path $base 'python.exe')" }
+            default { $line }
+        }
+    }
+    if (!$seen.ContainsKey('home') -or !$seen.ContainsKey('executable')) { throw 'Unexpected pyvenv.cfg in the shared engine.' }
+    [IO.File]::WriteAllLines($venv, $rebuilt, (New-Object Text.UTF8Encoding($false)))
+
+    $lock = Read-GemxInstallerLock 'gemx-runtime-lock.json'
+    $source = Join-Path $base 'Lib/site-packages/torch/lib'
+    $target = Join-Path $Folder 'Lib/site-packages/torch/lib'
+    $shared = 0L
+    foreach ($row in $lock.shared_cuda_dlls) {
+        if ($row.name -cnotmatch '\A[\w.-]+\.dll\z') { throw 'Unexpected CUDA DLL pin.' }
+        $sourceFile = Join-Path $source $row.name
+        $targetFile = Join-Path $target $row.name
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($sourceFile))
+        $existing = Get-PlainItem $sourceFile $false -Optional
+        if (!$existing) { throw ('The base runtime is missing ' + $row.name) }
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($targetFile))
+        if (Get-PlainItem $targetFile $false -Optional) { continue }
+        $null = [IO.Directory]::CreateDirectory($target)
+        try { $null = New-Item -ItemType HardLink -Path $targetFile -Target $sourceFile -ErrorAction Stop }
+        catch { [IO.File]::Copy($sourceFile, $targetFile, $false) }
+        if ((Get-Item $targetFile).Length -ne $row.bytes) { throw ('Restored DLL has the wrong size: ' + $row.name) }
+        $shared += $row.bytes
+    }
+    return $shared
+}
+
+function Use-GemxEngineCache([string]$Desktop, [string]$AppRoot) {
+    # A pre-built engine is extracted and verified here; no pip install is run.
+    $name = $approvedEngine['name']
+    $pin = $approvedEngine
+    $temporary = $null
+    $staging = $null
+    try {
+        if (!$name -or $pin.bytes -le 0 -or $pin.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { return $false }
+        $source = Join-Path $Desktop ('gemx-payload/engine/' + $name)
+        Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($source))
+        $file = Get-PlainItem $source $false -Optional
+        if (!$file) { return $false }
+        if ($file.Length -ne $pin.bytes) { throw 'Shared engine archive size does not match the release pin.' }
+
+        $identity = Get-GemxIdentity $AppRoot
+        $parent = Join-Path $AppRoot 'runtime_gemx'
+        $generation = $identity.Substring(0, 12) + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        $folder = Join-Path $parent $generation
+        $null = [IO.Directory]::CreateDirectory($parent)
+
+        $work = Join-Path $AppRoot ('.setup/engine-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        $null = [IO.Directory]::CreateDirectory($work)
+        $temporary = Join-Path $work $name
+        Write-Host 'Copying the pre-built GEM-X engine from the team share...'
+        [IO.File]::Copy($file.FullName, $temporary, $false)
+        if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ine $pin.sha256) {
+            throw 'Shared engine archive SHA-256 did not match the release pin.'
+        }
+        $staging = Join-Path $parent ('.unpack-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($temporary, $staging)
+        $sharedBytes = Repair-GemxVenv $staging $AppRoot
+        [IO.Directory]::Move($staging, $folder)
+
+        $verify = Join-Path $AppRoot 'installer/verify_gemx.py'
+        $lockPath = Join-Path $AppRoot 'installer/gemx-runtime-lock.json'
+        $report = Join-Path $AppRoot ('.setup/logs/gemx-verification.json')
+        $null = [IO.Directory]::CreateDirectory((Split-Path $report))
+        $run = Invoke-AppProcess (Join-Path $folder 'Scripts/python.exe') ('-I -B -X utf8 "{0}" "{1}" "{2}" "{3}"' -f $verify, $folder, $lockPath, $report) -Capture
+        if ($run.Code -ne 0) { throw ('The shared engine failed verification: ' + $run.Out) }
+        $result = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+        Write-NewJson (Join-Path $AppRoot '.setup/gemx-runtime.json') ([ordered]@{
+            generation = $generation; identity = $identity; shared_bytes = $sharedBytes
+            torch = $result.torch; gpu = $result.gpu; cuda = @($result.cuda) })
+        Write-Host ('Pre-built GEM-X engine ready and verified on: ' + $result.gpu)
+        return $true
+    } catch {
+        Write-Warning ('Cannot use the pre-built GEM-X engine; the official setup will build one: ' + $_.Exception.Message)
+        return $false
+    } finally {
+        foreach ($path in @($temporary, $staging)) {
+            if ($path -and (Test-Path -LiteralPath $path)) {
+                try { Remove-Item -LiteralPath $path -Recurse -Force } catch { Write-Warning 'Temporary engine files could not be removed.' }
+            }
+        }
+        if ($work -and (Test-Path -LiteralPath $work)) { try { Remove-Item -LiteralPath $work -Recurse -Force } catch { } }
+    }
+}
+
 function Install-GemxNotices([string]$Key) {
     $names = switch -CaseSensitive ($Key) {
         { $_ -cin @('gemx_pose','gemx_motion','gemx_stats','gemx_observations') } { 'GEM-X-NVIDIA-Open-Model-License.txt'; 'Notice.txt' }
@@ -528,14 +645,17 @@ try {
         $runtimeCheck = '-I -X utf8 -B -c "import os, sys; sys.path.insert(0, os.getcwd()); from mocap.gemx_runtime import configuration; configuration()"'
         $runtime = Get-PlainItem (Join-Path $app '.setup/gemx-runtime.json') $false -Optional
         if (!$runtime -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
-            if (!(Use-GemxRuntimeCache 'gemx')) {
-                Write-Host 'Some GEM-X inputs are not in the team share; the official setup fetches only those.'
-            }
-            # Official Setup_GEMX.cmd calls this same verified installer after its Y/N gate.
-            $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
-            $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'
-            if ($setup.Code -ne 0 -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
-                throw "Official GEM-X setup did not complete (exit $($setup.Code)). Check $app\.setup\logs\gemx-*.log and rerun this launcher."
+            $null = Use-GemxEngineCache $distribution $app
+            if ((Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
+                # No usable pre-built engine: build one locally from the pinned inputs.
+                if (!(Use-GemxRuntimeCache 'gemx')) {
+                    Write-Host 'Some GEM-X inputs are not in the team share; the official setup fetches only those.'
+                }
+                $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
+                $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'
+                if ($setup.Code -ne 0 -or (Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
+                    throw "Official GEM-X setup did not complete (exit $($setup.Code)). Check $app\.setup\logs\gemx-*.log and rerun this launcher."
+                }
             }
         }
 
