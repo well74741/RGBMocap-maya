@@ -382,6 +382,22 @@ function Assert-GemxDiskHeadroom([string]$Stage, [long]$CacheBytes) {
     }
 }
 
+function Get-GemxLongPathPolicy {
+    try {
+        return [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop).LongPathsEnabled
+    } catch { return 0 }
+}
+
+function Assert-GemxLongPaths {
+    # The pinned installer writes paths of about 270 characters under
+    # .setup\staging\<lock id>; the private Python honours the machine switch,
+    # so without it the run dies deleting a file it has already written.
+    if ((Get-GemxLongPathPolicy) -eq 1) { return }
+    throw ('This PC does not allow file paths longer than 260 characters, and the GEM-X installer creates them. ' +
+        'Enable long paths once in an administrator command prompt, then rerun this entry: ' +
+        'reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f')
+}
+
 function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
     # $true means every pinned input is now local, so the official installer can
     # run with no network access at all.
@@ -670,6 +686,7 @@ try {
         $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
         $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
         if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
+            Assert-GemxLongPaths
             # This entry installs only from the share. A partial cache stops here;
             # it never turns into a quiet download from the public network.
             if (!(Use-GemxRuntimeCache 'base')) {
