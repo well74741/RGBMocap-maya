@@ -7,6 +7,40 @@ param(
     [switch]$PlanOnly
 )
 
+function Get-TeamLongPathPolicy {
+    try {
+        return [int](Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction Stop).LongPathsEnabled
+    } catch { return 0 }
+}
+
+function Confirm-TeamLongPaths {
+    # The installer stages runtimes under .setup\staging\<lock id>, which is
+    # about 270 characters deep; Windows refuses those unless the machine allows
+    # long paths, and the private Python only honours the machine switch.
+    if ((Get-TeamLongPathPolicy) -eq 1) { return }
+    Write-Host 'This PC blocks file paths longer than 260 characters, and the RGB MoCap installer creates them.'
+    if (![Console]::IsInputRedirected -and [Environment]::UserInteractive) {
+        $answer = Read-Host 'Enable Windows long-path support for this PC now? Windows will ask for administrator approval [y/N]'
+        if ($answer -imatch '^\s*y(es)?\s*$') {
+            $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
+            try {
+                $null = Start-Process -FilePath $reg -Wait -PassThru -Verb RunAs -ArgumentList @(
+                    'add', 'HKLM\SYSTEM\CurrentControlSet\Control\FileSystem',
+                    '/v', 'LongPathsEnabled', '/t', 'REG_DWORD', '/d', '1', '/f')
+            } catch {
+                Write-Warning ('Administrator approval did not complete: ' + $_.Exception.Message)
+            }
+            if ((Get-TeamLongPathPolicy) -eq 1) {
+                Write-Host 'Windows long-path support is now enabled; continuing with this install.'
+                return
+            }
+        }
+    }
+    throw ('Long paths are still disabled, and the installer creates paths longer than 260 characters. ' +
+        'Enable them once in an administrator command prompt, then rerun this entry: ' +
+        'reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f')
+}
+
 $ErrorActionPreference = 'Stop'
 try {
     if (!$DistributionRoot) { $DistributionRoot = Split-Path -Parent $PSScriptRoot }
@@ -46,6 +80,13 @@ try {
         Write-Host "Team RGB MoCap route: $mode"
         exit 0
     }
+    # Only a fresh install writes the deep staging tree; an existing app opens as before.
+    $existing = @{
+        offline = Join-Path $offline 'app'
+        online = Join-Path $online 'app'
+        body = Join-Path $body 'app'
+    }
+    if (!(Test-Path -LiteralPath $existing[$mode])) { Confirm-TeamLongPaths }
 
     if ($mode -eq 'offline') {
         $launcher = Join-Path $PSScriptRoot 'team_desktop.ps1'

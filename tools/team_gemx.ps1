@@ -1,7 +1,16 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$PrepareOnly)
+param([switch]$PrepareOnly, [string]$ConsentRecord, [string]$EventLog)
 $ErrorActionPreference = 'Stop'
+$script:entryPath = $PSCommandPath
+if ([Console]::IsOutputRedirected) { try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { } }
+
+function Write-TeamEvent([string]$Phase, [string]$Message = '', [long]$Current = 0, [long]$Total = 0) {
+    # One line per step for the launcher window; a console run stays unchanged.
+    if (!$EventLog) { return }
+    $line = ConvertTo-Json -Compress -InputObject @{phase=$Phase; message=$Message; current=$Current; total=$Total}
+    [IO.File]::AppendAllText($EventLog, $line + "`n", (New-Object Text.UTF8Encoding($false)))
+}
 
 # Release engineering: embed the independently approved SHA-256 in this trusted
 # launcher before distribution. Do not calculate the pin from a member's ZIP or
@@ -200,6 +209,22 @@ function Install-ApprovedSource {
 }
 
 function Confirm-GemxTerms {
+    if ($ConsentRecord) {
+        # The launcher window collected the same operator decision and recorded
+        # it against this exact script build; anything else is not consent.
+        $record = Get-Content -LiteralPath $ConsentRecord -Raw -Encoding UTF8 | ConvertFrom-Json
+        $entry = if ($script:entryPath) { (Get-FileHash -LiteralPath $script:entryPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+        $accepted = $null
+        try { $accepted = [datetime]::Parse(([string]$record.accepted_at), [Globalization.CultureInfo]::InvariantCulture) } catch { }
+        if ($record.schema -ne 1 -or $record.kind -cne 'team-gemx-terms' -or
+            ([string]$record.entry_sha256) -ine $entry -or !$accepted -or
+            [math]::Abs(((Get-Date).ToUniversalTime() - $accepted.ToUniversalTime()).TotalMinutes) -gt 15) {
+            throw 'The launcher consent record does not match this release or has expired. Nothing was installed.'
+        }
+        [IO.File]::Delete($ConsentRecord)
+        Write-Host 'Terms reviewed in the launcher window.'
+        return
+    }
     Write-Host 'Team GEM-X installs entirely from this team share: runtime, engine, models. No internet is used.'
     Write-Host 'Close RGB MoCap before proceeding. Allow about 55 GiB of local free space for the runtime, the share cache and the models; projects and cache are extra.'
     Write-Host 'GEM-X requires a Turing or newer NVIDIA GPU and R580-series or newer driver.'
@@ -478,8 +503,14 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
     $need = 0
     foreach ($item in $work) { if (![IO.File]::Exists($item.Target)) { $need += [long]$item.Bytes } }
     if ($need -gt 0) { Assert-GemxDiskHeadroom $Stage $need }
+    $done = 0
     foreach ($item in $work) {
+        $copied = ![IO.File]::Exists($item.Target)
         $ok = (Copy-GemxRuntimeCacheFile $item.Source $item.Target $item.Bytes $item.Sha) -and $ok
+        if ($copied) {
+            $done += [long]$item.Bytes
+            Write-TeamEvent 'cache' ([IO.Path]::GetFileName($item.Target)) $done $need
+        }
     }
     return $ok
 }
@@ -704,6 +735,7 @@ try {
         $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
         $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
         if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
+            Write-TeamEvent 'check' 'share and disk'
             Assert-GemxLongPaths
             # This entry installs only from the share. A partial cache stops here;
             # it never turns into a quiet download from the public network.
@@ -713,6 +745,15 @@ try {
             $assetsRoot = Join-Path $distribution 'gemx-payload/offline-seed/assets'
             $null = Get-PlainItem $assetsRoot $true
             Write-Host 'Installing the base runtime entirely from the team share (no internet access needed)...'
+            Write-TeamEvent 'install' 'base runtime' 0 1
+            if ($EventLog) {
+                # The launcher owns this process's output, so inherit it and let
+                # the official progress lines stream straight through.
+                $run = Invoke-AppBatch 'install.cmd' ('--offline --assets-root "' + $assetsRoot + '"') -Offline
+                if ($run.Code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
+                    throw "Official install.cmd did not complete (exit $($run.Code)). Read the launcher log for the failing step."
+                }
+            } else {
             $run = Invoke-AppBatch 'install.cmd' ('--offline --assets-root "' + $assetsRoot + '"') -Offline -Capture
             $logFolder = Join-Path $app '.setup/logs'
             $null = [IO.Directory]::CreateDirectory($logFolder)
@@ -728,6 +769,7 @@ try {
                     Write-Host '------------------------------------------'
                 }
                 throw "Official install.cmd did not complete (exit $($run.Code)). Full log: $log"
+            }
             }
         }
 
@@ -748,6 +790,7 @@ try {
             }
         }
 
+        Write-TeamEvent 'engine' 'engine' 0 1
         $missing = @(Get-MissingGemxModels)
         foreach ($key in $models.Keys) {
             $target = Join-Path $app ('models/' + $models[$key])
@@ -758,7 +801,10 @@ try {
             }
         }
         $modelPins = Get-GemxModelPins $app
+        $modelIndex = 0
         foreach ($key in $missing) {
+            $modelIndex++
+            Write-TeamEvent 'models' $key $modelIndex $missing.Count
             $target = Join-Path $app ('models/' + $models[$key])
             if (Import-SharedGemxModel $key $modelPins[$key] $target) { continue }
             Write-Host "Downloading GEM-X model from its pinned upstream source: $key"
@@ -772,6 +818,7 @@ try {
             Write-NewJson (Join-Path $app 'config/local.json') @{motion_model='gemx'}
         }
         Write-Stamp $ready 'team-gemx-ready'
+        Write-TeamEvent 'ready' 'ready' 1 1
     } elseif (!$termsReviewed) {
         throw 'The local completion record has no matching operator terms review. Ask the maintainer; no downloads were attempted.'
     }
