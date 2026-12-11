@@ -248,10 +248,10 @@ function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Cap
     } finally { $process.Dispose() }
 }
 
-function Invoke-AppBatch([string]$Name, [string]$Arguments = '', [switch]$Offline) {
+function Invoke-AppBatch([string]$Name, [string]$Arguments = '', [switch]$Offline, [switch]$Capture) {
     $null = Get-PlainItem (Join-Path $app $Name) $false
     # Fixed command tokens only, with a local working directory (no CALL or path re-parsing).
-    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments" -Capture -Offline:$Offline)
+    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments" -Capture:$Capture -Offline:$Offline)
 }
 
 function Invoke-ModelCli([string]$Arguments) {
@@ -678,7 +678,7 @@ try {
             $assetsRoot = Join-Path $distribution 'gemx-payload/offline-seed/assets'
             $null = Get-PlainItem $assetsRoot $true
             Write-Host 'Installing the base runtime entirely from the team share (no internet access needed)...'
-            $run = Invoke-AppBatch 'install.cmd' ('--offline --assets-root "' + $assetsRoot + '"') -Offline
+            $run = Invoke-AppBatch 'install.cmd' ('--offline --assets-root "' + $assetsRoot + '"') -Offline -Capture
             $logFolder = Join-Path $app '.setup/logs'
             $null = [IO.Directory]::CreateDirectory($logFolder)
             $log = Join-Path $logFolder ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
@@ -743,7 +743,9 @@ try {
     # Once provisioned, defer to the normal launcher; do not consult the ZIP or run a downloader.
     $null = Get-PlainItem $python $false
     if ($PrepareOnly) { Write-Host "Team GEM-X is ready: $app"; exit 0 }
-    exit (Invoke-AppBatch 'RGBMoCap.cmd')
+    # The desktop app runs until the operator closes it, so its console is not
+    # captured; only the exit code matters here.
+    exit ((Invoke-AppBatch 'RGBMoCap.cmd').Code)
 } catch {
     Write-Host ('Team GEM-X: ' + $_.Exception.Message) -ForegroundColor Red
     exit 1
