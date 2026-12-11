@@ -220,7 +220,11 @@ function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Cap
     $start.WorkingDirectory = $app
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $Capture.IsPresent
-    if ($Capture) { $start.StandardOutputEncoding = [Text.Encoding]::UTF8 }
+    $start.RedirectStandardError = $Capture.IsPresent
+    if ($Capture) {
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    }
     $start.EnvironmentVariables['TEMP'] = $tempDir
     $start.EnvironmentVariables['TMP'] = $tempDir
     $start.EnvironmentVariables.Remove('ERRORLEVEL')
@@ -231,16 +235,23 @@ function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Cap
     }
     $process = [Diagnostics.Process]::Start($start)
     try {
-        $output = if ($Capture) { $process.StandardOutput.ReadToEnd() }
+        if ($Capture) {
+            # Both streams must be drained while the child runs; reading one to
+            # the end first deadlocks once the other pipe fills.
+            $output = $process.StandardOutput.ReadToEndAsync()
+            $errors = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            return @{Code=$process.ExitCode; Out=$output.Result; Err=$errors.Result}
+        }
         $process.WaitForExit()
-        return @{Code=$process.ExitCode; Out=$output}
+        return @{Code=$process.ExitCode; Out=''; Err=''}
     } finally { $process.Dispose() }
 }
 
 function Invoke-AppBatch([string]$Name, [string]$Arguments = '', [switch]$Offline) {
     $null = Get-PlainItem (Join-Path $app $Name) $false
     # Fixed command tokens only, with a local working directory (no CALL or path re-parsing).
-    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments" -Offline:$Offline).Code
+    return (Invoke-AppProcess (Join-Path $env:SystemRoot 'System32/cmd.exe') "/d /c .\$Name $Arguments" -Capture -Offline:$Offline)
 }
 
 function Invoke-ModelCli([string]$Arguments) {
@@ -266,23 +277,35 @@ function Copy-GemxRuntimeCacheFile([string]$Source, [string]$Target, [long]$Byte
         if (!$file) { return $false }
         Confirm-DirectoryPath ([IO.Path]::GetDirectoryName($Target))
         if (Get-PlainItem $Target $false -Optional) { return $true }
-        if ($file.Length -ne $Bytes) { throw 'Shared file size does not match the release pin.' }
+        if ($file.Length -ne $Bytes) {
+            # A damaged share entry is a share problem: report it and let the
+            # caller decide, never mistake it for a local disk failure.
+            Write-Warning ('Shared file size does not match the release pin: ' + $file.Name)
+            return $false
+        }
         $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Target))
-        if ($drive.AvailableFreeSpace -lt ($Bytes + $KeepFree)) { throw 'Not enough disk headroom to preseed this file.' }
+        if ($drive.AvailableFreeSpace -lt ($Bytes + $KeepFree)) {
+            throw ('Not enough free space to copy ' + $file.Name + ': ' + [math]::Round(($Bytes + $KeepFree) / 1GB, 1) +
+                ' GiB needed, ' + [math]::Round($drive.AvailableFreeSpace / 1GB, 1) + ' GiB free on ' + $drive.Name + '.')
+        }
+    } catch {
+        # Anything else is local (redirected path, permissions, disk). Name it
+        # instead of pretending the share is incomplete.
+        throw ('Cannot copy the team runtime file ' + [IO.Path]::GetFileName($Target) + ': ' + $_.Exception.Message)
+    }
+    try {
         $folder = [IO.Path]::GetDirectoryName($Target)
         $null = [IO.Directory]::CreateDirectory($folder)
         $temporary = Join-Path $folder ('.gemx-share-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         [IO.File]::Copy($file.FullName, $temporary, $false)
         if ((Get-Item -LiteralPath $temporary).Length -ne $Bytes -or
             (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ine $Digest) {
-            throw 'Shared file SHA-256 did not match the release pin.'
+            Write-Warning ('Shared file SHA-256 did not match the release pin: ' + $file.Name)
+            return $false
         }
         [IO.File]::Move($temporary, $Target)
         Write-Host ('Using verified team runtime file: ' + $file.Name)
         return $true
-    } catch {
-        Write-Warning ('Cannot seed ' + [IO.Path]::GetFileName($Target) + '; upstream installer handles it: ' + $_.Exception.Message)
-        return $false
     } finally {
         if ($temporary -and [IO.File]::Exists($temporary)) {
             try { [IO.File]::Delete($temporary) } catch { Write-Warning 'Temporary runtime copy could not be removed.' }
@@ -343,25 +366,40 @@ function Install-GemxPythonHome([string]$Name, [string]$Version, [string]$Digest
         }
     }
 }
+function Assert-GemxDiskHeadroom([string]$Stage, [long]$CacheBytes) {
+    # One aggregate check with real numbers. Reserving the whole fresh-install
+    # estimate for every single copy rejected drives that could finish the job.
+    $name = if ($Stage -ceq 'base') { 'runtime-lock.json' } else { 'gemx-runtime-lock.json' }
+    $lock = Read-GemxInstallerLock $name
+    $estimate = if ($lock.fresh_free_bytes_required) { [long]$lock.fresh_free_bytes_required } else { [long](12GB) }
+    $need = $estimate + $CacheBytes
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($app))
+    if ($drive.AvailableFreeSpace -lt $need) {
+        throw ('Not enough free space on ' + $drive.Name + ': ' + [math]::Round($need / 1GB, 1) + ' GiB needed (' +
+            [math]::Round($estimate / 1GB, 1) + ' GiB for the installed runtime + ' +
+            [math]::Round($CacheBytes / 1GB, 1) + ' GiB copied from the share), ' +
+            [math]::Round($drive.AvailableFreeSpace / 1GB, 1) + ' GiB free. Free up space and rerun; nothing was installed.')
+    }
+}
+
 function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
     # $true means every pinned input is now local, so the official installer can
     # run with no network access at all.
     $share = Join-Path $distribution 'gemx-payload/runtime-cache'
-    $seed = Join-Path $distribution 'gemx-payload/offline-seed'
     $setup = Join-Path $app '.setup'
     $ok = $true
     $files = @{}
+    $work = @()
     if ($Stage -ceq 'base') {
         $pin = Read-GemxInstallerLock 'runtime-lock.json'
-        $headroom = [long]$pin.fresh_free_bytes_required
         if ($pin.uv_version -ceq '0.13.1') {
             $uv = Join-Path (Split-Path -Parent $distribution) 'payload/support-cache/uv.exe'
-            $ok = (Copy-GemxRuntimeCacheFile $uv (Join-Path $setup 'bootstrap-git/uv.exe') 32095024 $pin.uv_sha256) -and $ok
+            $work += @{Source=$uv; Target=(Join-Path $setup 'bootstrap-git/uv.exe'); Bytes=[long]32095024; Sha=$pin.uv_sha256}
         } else { $ok = $false }
         $media = Read-GemxInstallerLock 'git-support-lock.json'
         foreach ($entry in @(@('blender','blender-4.5.0.zip'), @('ffmpeg','ffmpeg-7.1.1.zip'))) {
             $row = $media.($entry[0]); $name = $entry[1]
-            $ok = (Copy-GemxRuntimeCacheFile (Join-Path $share "support/$name") (Join-Path $setup "bootstrap-git/support-downloads/$name") $row.bytes $row.sha256 $headroom) -and $ok
+            $work += @{Source=(Join-Path $share "support/$name"); Target=(Join-Path $setup "bootstrap-git/support-downloads/$name"); Bytes=[long]$row.bytes; Sha=$row.sha256}
         }
         foreach ($name in $approvedPythonBuilds.Keys) {
             $row = $approvedPythonBuilds[$name]
@@ -370,10 +408,9 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
         $packages = @($pin.groups | ForEach-Object { $_.packages })
     } else {
         $pin = Read-GemxInstallerLock 'gemx-runtime-lock.json'
-        $headroom = 12GB # setup_gemx.py still enforces its own preflight.
         if ($pin.source.commit -cmatch '\A[0-9a-f]{40}\z') {
             $name = 'gem-x-' + $pin.source.commit + '.zip'
-            $ok = (Copy-GemxRuntimeCacheFile (Join-Path $share "source/$name") (Join-Path $setup "gemx-downloads/$name") $pin.source.bytes $pin.source.sha256 $headroom) -and $ok
+            $work += @{Source=(Join-Path $share "source/$name"); Target=(Join-Path $setup "gemx-downloads/$name"); Bytes=[long]$pin.source.bytes; Sha=$pin.source.sha256}
         } else { $ok = $false }
         $packages = @($pin.packages)
     }
@@ -400,10 +437,19 @@ function Use-GemxRuntimeCache([ValidateSet('base','gemx')][string]$Stage) {
         $relative = $row.sha256 + '/' + $row.filename
         if ($seen.ContainsKey($relative)) { continue }; $seen[$relative] = $true
         $local = if ($Stage -ceq 'base') { 'downloads/' + $relative } else { 'gemx-downloads/' + $row.filename }
-        $ok = (Copy-GemxRuntimeCacheFile (Join-Path $wheelRoot $relative) (Join-Path $setup $local) $row.bytes $row.sha256 $headroom) -and $ok
+        $work += @{Source=(Join-Path $wheelRoot $relative); Target=(Join-Path $setup $local); Bytes=[long]$row.bytes; Sha=$row.sha256}
+    }
+    # Space is checked once, for what still has to be copied, instead of
+    # reserving the full estimate against every individual file.
+    $need = 0
+    foreach ($item in $work) { if (![IO.File]::Exists($item.Target)) { $need += [long]$item.Bytes } }
+    if ($need -gt 0) { Assert-GemxDiskHeadroom $Stage $need }
+    foreach ($item in $work) {
+        $ok = (Copy-GemxRuntimeCacheFile $item.Source $item.Target $item.Bytes $item.Sha) -and $ok
     }
     return $ok
 }
+
 function Get-GemxIdentity([string]$AppRoot) {
     # Mirrors mocap/gemx_runtime.identity(): the three setup files, in order.
     $parts = @('installer/gemx-runtime-lock.json', 'tools/setup_gemx.py', 'installer/verify_gemx.py')
@@ -624,20 +670,29 @@ try {
         $basePending = Get-PlainItem (Join-Path $app '.setup/git-sync.pending') $false -Optional
         $baseState = Get-PlainItem (Join-Path $app '.setup/git-runtime-state.json') $false -Optional
         if (!(Get-PlainItem $python $false -Optional) -or $basePending -or !$baseState) {
-            $offlineBase = Use-GemxRuntimeCache 'base'
-            $assetsRoot = Join-Path $distribution 'gemx-payload/offline-seed/assets'
-            $installArgs = '--verify-all'
-            if ($offlineBase) {
-                # Every pinned input is local: prove it by refusing any fallback download.
-                $null = Get-PlainItem $assetsRoot $true
-                $installArgs = '--offline --assets-root "' + $assetsRoot + '"'
-                Write-Host 'Installing the base runtime entirely from the team share (no internet access needed)...'
-            } else {
-                Write-Host 'Installing the base runtime with the official installer (shared cache or upstream)...'
+            # This entry installs only from the share. A partial cache stops here;
+            # it never turns into a quiet download from the public network.
+            if (!(Use-GemxRuntimeCache 'base')) {
+                throw 'The team share is missing pinned GEM-X inputs (see the warnings above). This entry installs only from the share; nothing was installed. Ask the maintainer to republish it.'
             }
-            $code = Invoke-AppBatch 'install.cmd' $installArgs -Offline:$offlineBase
-            if ($code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
-                throw "Official install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun this launcher."
+            $assetsRoot = Join-Path $distribution 'gemx-payload/offline-seed/assets'
+            $null = Get-PlainItem $assetsRoot $true
+            Write-Host 'Installing the base runtime entirely from the team share (no internet access needed)...'
+            $run = Invoke-AppBatch 'install.cmd' ('--offline --assets-root "' + $assetsRoot + '"') -Offline
+            $logFolder = Join-Path $app '.setup/logs'
+            $null = [IO.Directory]::CreateDirectory($logFolder)
+            $log = Join-Path $logFolder ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+            $output = $run.Out + "`r`n" + $run.Err
+            [IO.File]::WriteAllText($log, $output, (New-Object Text.UTF8Encoding($false)))
+            if ($run.Code -ne 0 -or !(Get-PlainItem $python $false -Optional)) {
+                $tail = @($output -split "`r?`n" | Where-Object { $_.Trim() }) | Select-Object -Last 20
+                if ($tail) {
+                    Write-Host ''
+                    Write-Host '--- install.cmd output (last 20 lines) ---'
+                    foreach ($line in $tail) { Write-Host $line }
+                    Write-Host '------------------------------------------'
+                }
+                throw "Official install.cmd did not complete (exit $($run.Code)). Full log: $log"
             }
         }
 
@@ -648,7 +703,7 @@ try {
             if ((Invoke-AppProcess $python $runtimeCheck).Code -ne 0) {
                 # No usable pre-built engine: build one locally from the pinned inputs.
                 if (!(Use-GemxRuntimeCache 'gemx')) {
-                    Write-Host 'Some GEM-X inputs are not in the team share; the official setup fetches only those.'
+                    throw 'The team share is missing pinned GEM-X inputs for the engine (see the warnings above). This entry does not download them.'
                 }
                 $null = Get-PlainItem (Join-Path $app 'tools/setup_gemx.py') $false
                 $setup = Invoke-AppProcess $python '-I -X utf8 -B tools/setup_gemx.py'

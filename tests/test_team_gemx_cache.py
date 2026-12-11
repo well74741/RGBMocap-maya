@@ -16,12 +16,15 @@ $errors = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:QA_GEMX_SCRIPT,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 $names = @('Get-PlainItem','Confirm-DirectoryPath','Copy-GemxRuntimeCacheFile','Install-GemxPythonHome',
-           'Read-GemxInstallerLock','Use-GemxRuntimeCache','Repair-GemxVenv','Install-GemxNotices','Import-SharedGemxModel')
+           'Read-GemxInstallerLock','Assert-GemxDiskHeadroom','Use-GemxRuntimeCache','Repair-GemxVenv',
+           'Install-GemxNotices','Import-SharedGemxModel','Invoke-AppProcess','Invoke-AppBatch')
 $defs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names },$false))
 if ($defs.Count -ne $names.Count) { throw 'Cache helpers are missing' }
 . ([scriptblock]::Create(($defs | ForEach-Object {$_.Extent.Text}) -join "`n"))
 $app = $env:QA_GEMX_APP
 $distribution = $env:QA_GEMX_SHARE
+$tempDir = Join-Path (Split-Path -Parent $app) 'tmp'
+$null = New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 '''
 
 
@@ -210,6 +213,56 @@ if ($env:QA_MODE -eq 'tainted') {
         self.assertEqual((self.app/'.setup/team-gemx-notices/Notice.txt').read_bytes(), notice)
         self.run_ps(code, QA_MODE='tainted', **env)
         self.assertTrue((self.app/'models/gemx/body.ckpt.receipt.json').is_file())
+
+
+    def test_disk_headroom_is_checked_once_with_real_numbers(self):
+        self.lock('runtime-lock.json', {'fresh_free_bytes_required': 10*1024**3, 'groups': []})
+        code = r'''
+try {
+    Assert-GemxDiskHeadroom 'base' ([long]$env:QA_BYTES)
+    Write-Host 'RESULT=allowed'
+} catch { Write-Host ('RESULT=' + $_.Exception.Message) }
+'''
+        out = b' '.join(self.run_ps(code, QA_BYTES=str(1024*1024**3)).split())
+        self.assertIn(b'RESULT=Not enough free space on', out)
+        self.assertIn(b'1034 GiB needed', out)  # runtime estimate plus the share cache
+        self.assertIn(b'10 GiB for the installed runtime', out)
+        self.assertIn(b'1024 GiB copied from the share', out)
+        self.assertIn(b'GiB free', out)
+        self.assertIn(b'nothing was installed', out)
+        self.assertIn(b'RESULT=allowed', b' '.join(self.run_ps(code, QA_BYTES='1').split()))
+
+    def test_batch_output_is_captured_for_the_install_log(self):
+        cmd = self.app/'install.cmd'
+        cmd.parent.mkdir(parents=True, exist_ok=True)
+        cmd.write_bytes(b'@echo off\r\necho out-marker\r\necho err-marker 1>&2\r\nexit /b 3\r\n')
+        code = r'''
+$run = Invoke-AppBatch 'install.cmd' '--offline'
+Write-Host ('CODE=' + $run.Code)
+Write-Host ('OUT=' + $run.Out.Trim())
+Write-Host ('ERR=' + $run.Err.Trim())
+'''
+        text = b' '.join(self.run_ps(code).split())
+        self.assertIn(b'CODE=3', text)
+        self.assertIn(b'OUT=out-marker', text)
+        self.assertIn(b'ERR=err-marker', text)
+
+    def test_local_copy_failure_names_the_target_instead_of_the_share(self):
+        data = b'share bytes'
+        source = self.payload/'runtime-cache/support/blender-4.5.0.zip'
+        self.put(source, data)
+        blocker = self.app/'.setup/bootstrap-git/support-downloads'
+        self.put(blocker, b'not a directory')
+        code = r'''
+try {
+    $null = Copy-GemxRuntimeCacheFile $env:QA_SOURCE $env:QA_TARGET ([long]$env:QA_BYTES) $env:QA_SHA
+    Write-Host 'RESULT=seeded'
+} catch { Write-Host ('RESULT=' + $_.Exception.Message) }
+'''
+        env = dict(QA_SOURCE=str(source), QA_TARGET=str(blocker/'blender-4.5.0.zip'),
+                   QA_BYTES=str(len(data)), QA_SHA=hashlib.sha256(data).hexdigest())
+        out = b' '.join(self.run_ps(code, **env).split())
+        self.assertIn(b'RESULT=Cannot copy the team runtime file blender-4.5.0.zip', out)
 
 
 if __name__ == '__main__':
