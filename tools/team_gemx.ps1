@@ -200,9 +200,8 @@ function Install-ApprovedSource {
 }
 
 function Confirm-GemxTerms {
-    Write-Host 'Team GEM-X copies verified files from the team share first. Any missing files use upstream downloads.'
-    Write-Host 'This is not an offline installer. Close RGB MoCap before proceeding.'
-    Write-Host 'Allow at least 32.4 GiB free for the base installer, in addition to GEM-X setup headroom and models (12 GiB temporary, about 7.11 GiB models).'
+    Write-Host 'Team GEM-X installs entirely from this team share: runtime, engine, models. No internet is used.'
+    Write-Host 'Close RGB MoCap before proceeding. Allow about 30 GiB of local free space; projects and cache are extra.'
     Write-Host 'GEM-X requires a Turing or newer NVIDIA GPU and R580-series or newer driver.'
     Write-Host 'Review the same GEM-X source and weights, SOMA-X and detector terms as Setup_GEMX.cmd:'
     Write-Host 'https://github.com/NVlabs/GEM-X/blob/4aef1452e5df171deff4f293c08e643eb450981e/LICENSE'
@@ -210,9 +209,9 @@ function Confirm-GemxTerms {
     Write-Host 'https://huggingface.co/nvidia/SOMA-X'
     Write-Host 'https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose'
     Write-Host ('Copies of the team-cached model agreements and notices: ' + (Join-Path $distribution 'gemx-payload/licenses'))
-    if ([Console]::IsInputRedirected -or ![Environment]::UserInteractive) { throw 'Open Start_Team_GEMX.cmd interactively to review the terms; redirected consent is not accepted.' }
-    if ((Read-Host 'After reviewing, type YES to continue with this online installation') -ine 'YES') {
-        throw 'Operator did not confirm review. No online installation was started.'
+    if ([Console]::IsInputRedirected -or ![Environment]::UserInteractive) { throw 'Run the GEM-X entry from the share interactively to review the terms; redirected consent is not accepted.' }
+    if ((Read-Host 'After reviewing, type YES to install from the team share') -ine 'YES') {
+        throw 'Operator did not confirm review. Nothing was installed.'
     }
 }
 
