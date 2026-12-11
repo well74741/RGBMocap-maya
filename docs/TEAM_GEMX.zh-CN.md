@@ -9,7 +9,7 @@
 3. 使用固定镜头、单个主要人物、无遮挡的短视频，选择 **GEM-X → 重建 3D 动作**。与 SMPL-X 的受注册人体模板不同，GEM-X 使用 SOMA Native77。它有自己的适用范围和模型条款。**这不是多人或移动镜头版。**
 4. 使用支持 Native77 的新版 **Maya Connect**。点桌面端的「发送到 Maya」，或者导出 **通用、Maya 兼容、T-pose 并添加前置 T 姿势**的 Native77 FBX 后从 Maya 面板导入。选择 AdvancedSkeleton 角色与目标层，再应用。重定向仍只处理身体控制器，不自动给手指写键。发送限定同机、同一用户；跨机请交付兼容 FBX。
 
-需要 Windows x64、Turing 或更新的 NVIDIA GPU、R580 或以上驱动和兼容 OpenGL。初始化桌面端和 GEM-X 需要额外磁盘空间（基础环境约 32.4 GiB 预检，GEM-X 准备需要另留空间，模型约 7.1 GiB；项目和缓存另计），建议预留 **60 GiB** 以上。
+需要 Windows x64、Turing 或更新的 NVIDIA GPU、R580 或以上驱动和兼容 OpenGL。**还要求这台机器已开启长路径支持**：安装器会在 `.setup\staging` 下生成约 270 个字符的路径，Windows 默认拒绝，会在安装中途以「系统找不到指定的路径」失败。管理员执行一次 `reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f`，不用重启；入口会在复制任何文件前先检查这一项并给出该命令。初始化桌面端和 GEM-X 需要额外磁盘空间（基础环境约 32.4 GiB 预检，GEM-X 准备需要另留空间，模型约 7.1 GiB；项目和缓存另计），建议预留 **60 GiB** 以上。
 
 ## Maya 内一键
 
