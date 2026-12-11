@@ -201,7 +201,7 @@ function Install-ApprovedSource {
 
 function Confirm-GemxTerms {
     Write-Host 'Team GEM-X installs entirely from this team share: runtime, engine, models. No internet is used.'
-    Write-Host 'Close RGB MoCap before proceeding. Allow about 30 GiB of local free space; projects and cache are extra.'
+    Write-Host 'Close RGB MoCap before proceeding. Allow about 55 GiB of local free space for the runtime, the share cache and the models; projects and cache are extra.'
     Write-Host 'GEM-X requires a Turing or newer NVIDIA GPU and R580-series or newer driver.'
     Write-Host 'Review the same GEM-X source and weights, SOMA-X and detector terms as Setup_GEMX.cmd:'
     Write-Host 'https://github.com/NVlabs/GEM-X/blob/4aef1452e5df171deff4f293c08e643eb450981e/LICENSE'
