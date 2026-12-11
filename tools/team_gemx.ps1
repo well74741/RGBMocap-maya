@@ -393,8 +393,26 @@ function Assert-GemxLongPaths {
     # .setup\staging\<lock id>; the private Python honours the machine switch,
     # so without it the run dies deleting a file it has already written.
     if ((Get-GemxLongPathPolicy) -eq 1) { return }
-    throw ('This PC does not allow file paths longer than 260 characters, and the GEM-X installer creates them. ' +
-        'Enable long paths once in an administrator command prompt, then rerun this entry: ' +
+    Write-Host 'This PC blocks file paths longer than 260 characters, and the GEM-X installer creates them.'
+    if (![Console]::IsInputRedirected -and [Environment]::UserInteractive) {
+        $answer = Read-Host 'Enable Windows long-path support for this PC now? Windows will ask for administrator approval [y/N]'
+        if ($answer -imatch '^\s*y(es)?\s*$') {
+            $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
+            try {
+                $null = Start-Process -FilePath $reg -Wait -PassThru -Verb RunAs -ArgumentList @(
+                    'add', 'HKLM\SYSTEM\CurrentControlSet\Control\FileSystem',
+                    '/v', 'LongPathsEnabled', '/t', 'REG_DWORD', '/d', '1', '/f')
+            } catch {
+                Write-Warning ('Administrator approval did not complete: ' + $_.Exception.Message)
+            }
+            if ((Get-GemxLongPathPolicy) -eq 1) {
+                Write-Host 'Windows long-path support is now enabled; continuing with this install.'
+                return
+            }
+        }
+    }
+    throw ('Long paths are still disabled, and the GEM-X installer creates paths longer than 260 characters. ' +
+        'Enable them once in an administrator command prompt, then rerun this entry: ' +
         'reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f')
 }
 
