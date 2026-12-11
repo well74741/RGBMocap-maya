@@ -102,7 +102,7 @@ $xaml = @'
     <StackPanel Grid.Row="3" Margin="0,18,0,0">
       <TextBlock Name="StageText" Text="准备中" FontSize="15" FontWeight="SemiBold"/>
       <TextBlock Name="DetailText" Text="" FontSize="12" Foreground="#7F8EA3" Margin="0,3,0,10" TextTrimming="CharacterEllipsis"/>
-      <ProgressBar Name="Bar" Height="8" Minimum="0" Maximum="100" Value="0" Background="#1C2431" Foreground="#4EA1FF" BorderThickness="0"/>
+      <ProgressBar Name="Bar" Height="10" Minimum="0" Maximum="100" Value="0" Background="#232E3D" Foreground="#4EA1FF" BorderThickness="0"/>
       <CheckBox Name="ConsentBox" Margin="0,14,0,0" Foreground="#B7C4D4" FontSize="12"
                 Content="我已阅读并接受 GEM-X 源码与权重的 NVIDIA Open Model License、SOMA-X 的 Apache-2.0 等条款（共享盘 gemx-payload\licenses）"/>
     </StackPanel>
@@ -250,6 +250,10 @@ function Get-State {
 }
 
 function Show-Idle([bool]$resetBar) {
+    if ($script:logLines.Count -eq 0) {
+        Add-Log '安装进度会显示在这里；如果失败，最后几行就是原因。'
+        Add-Log '已装好的机器直接点「打开 RGBMoCap」即可。'
+    }
     $state = Get-State
     $selected = if ($window.RouteGvhmr.IsChecked) { 'body' } else { 'gemx' }
     $installed = if ($selected -eq 'gemx') { $state.Gemx } else { $state.Body }
