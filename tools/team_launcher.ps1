@@ -346,7 +346,13 @@ function Start-CompanyInstall([string]$route) {
 }
 
 function Open-Installed([string]$route) {
-    if ($route -eq 'body') {
+    # Start the installed program directly: the entry scripts would only do the
+    # same launch after rechecking everything, with an extra console window.
+    $app = if ($route -eq 'body') { $bodyApp } else { $localApp }
+    $entry = Join-Path $app 'RGBMoCap.cmd'
+    if (Test-Path -LiteralPath $entry) {
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $app -ArgumentList '/c', 'RGBMoCap.cmd'
+    } elseif ($route -eq 'body') {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
     } else {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GEMX.cmd'
