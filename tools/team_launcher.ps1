@@ -356,7 +356,7 @@ function Start-Detached([string]$app) {
     $python = Join-Path $app 'runtime/python.exe'
     if (!(Test-Path -LiteralPath $python)) {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $app -ArgumentList '/c', 'RGBMoCap.cmd'
-        return
+        return $true
     }
     $logDir = Join-Path $app '.setup/logs'
     $null = [IO.Directory]::CreateDirectory($logDir)
@@ -375,14 +375,16 @@ function Start-Detached([string]$app) {
         foreach ($line in (Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
         foreach ($line in (Get-Content -LiteralPath $err -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
         if (!$printed) { Write-Host ('（没有输出；日志：' + $out + '）') }
-        return
+        return $false
     }
+    return $true
 }
 
 function Open-Installed([string]$route) {
     $app = if ($route -eq 'body') { $bodyApp } else { $localApp }
     if (Test-Path -LiteralPath (Join-Path $app 'runtime/python.exe')) {
-        Start-Detached $app
+        # Keep the window open when the program dies at start, so its log stays readable.
+        if (!(Start-Detached $app)) { return }
     } elseif ($route -eq 'body') {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
     } else {
