@@ -1,4 +1,5 @@
 """Windows tests of GEM-X local cache routing, without terms acceptance or downloads."""
+import datetime
 import hashlib
 import json
 import os
@@ -16,7 +17,8 @@ $errors = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:QA_GEMX_SCRIPT,[ref]$null,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 $names = @('Get-PlainItem','Confirm-DirectoryPath','Copy-GemxRuntimeCacheFile','Install-GemxPythonHome',
-           'Read-GemxInstallerLock','Assert-GemxDiskHeadroom','Use-GemxRuntimeCache','Repair-GemxVenv',
+           'Read-GemxInstallerLock','Assert-GemxDiskHeadroom','Get-GemxLongPathPolicy','Assert-GemxLongPaths',
+           'Use-GemxRuntimeCache','Repair-GemxVenv','Write-TeamEvent','Confirm-GemxTerms',
            'Install-GemxNotices','Import-SharedGemxModel','Invoke-AppProcess','Invoke-AppBatch')
 $defs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names },$false))
 if ($defs.Count -ne $names.Count) { throw 'Cache helpers are missing' }
@@ -237,15 +239,18 @@ try {
         cmd.parent.mkdir(parents=True, exist_ok=True)
         cmd.write_bytes(b'@echo off\r\necho out-marker\r\necho err-marker 1>&2\r\nexit /b 3\r\n')
         code = r'''
-$run = Invoke-AppBatch 'install.cmd' '--offline'
+$run = Invoke-AppBatch 'install.cmd' '--offline' -Capture
 Write-Host ('CODE=' + $run.Code)
 Write-Host ('OUT=' + $run.Out.Trim())
 Write-Host ('ERR=' + $run.Err.Trim())
+$quiet = Invoke-AppBatch 'install.cmd' '--offline'
+Write-Host ('QUIETCODE=' + $quiet.Code + ' QUIETOUT=' + [string]::IsNullOrEmpty($quiet.Out))
 '''
         text = b' '.join(self.run_ps(code).split())
         self.assertIn(b'CODE=3', text)
         self.assertIn(b'OUT=out-marker', text)
         self.assertIn(b'ERR=err-marker', text)
+        self.assertIn(b'QUIETCODE=3 QUIETOUT=True', text)
 
     def test_local_copy_failure_names_the_target_instead_of_the_share(self):
         data = b'share bytes'
@@ -263,6 +268,71 @@ try {
                    QA_BYTES=str(len(data)), QA_SHA=hashlib.sha256(data).hexdigest())
         out = b' '.join(self.run_ps(code, **env).split())
         self.assertIn(b'RESULT=Cannot copy the team runtime file blender-4.5.0.zip', out)
+
+
+    def test_install_refuses_a_pc_without_long_path_support(self):
+        code = r'''
+try {
+    Assert-GemxLongPaths
+    Write-Host 'RESULT=allowed'
+} catch { Write-Host ('RESULT=' + $_.Exception.Message) }
+'''
+        self.assertIn(b'RESULT=allowed', b' '.join(self.run_ps(code).split()))
+        off = code + r'''
+function Get-GemxLongPathPolicy { return 0 }
+try {
+    Assert-GemxLongPaths
+    Write-Host 'RESULT2=allowed'
+} catch { Write-Host ('RESULT2=' + $_.Exception.Message) }
+'''
+        text = b' '.join(self.run_ps(off).split())
+        # Redirected input must never trigger the elevation prompt, only the instructions.
+        self.assertIn(b'blocks file paths longer than 260 characters', text)
+        self.assertNotIn(b'administrator approval [y/N]', text)
+        self.assertIn(b'RESULT2=Long paths are still disabled', text)
+        self.assertIn(b'LongPathsEnabled /t REG_DWORD /d 1', text)
+
+
+    def test_progress_events_reach_only_the_launcher(self):
+        events = self.root/'events.jsonl'
+        code = r'''
+$script:entryPath = ''
+Write-TeamEvent 'cache' 'quiet.whl' 10 100
+Write-Host ('QUIET=' + (Test-Path -LiteralPath $env:QA_EVENTS))
+$EventLog = $env:QA_EVENTS
+Write-TeamEvent 'cache' 'loud.whl' 20 100
+Write-TeamEvent 'ready' 'ready' 1 1
+Write-Host 'DONE'
+'''
+        out = self.run_ps(code, QA_EVENTS=str(events))
+        self.assertIn(b'QUIET=False', out)
+        rows = [json.loads(line) for line in events.read_text(encoding='utf-8').splitlines() if line.strip()]
+        self.assertEqual([row['phase'] for row in rows], ['cache', 'ready'])
+        self.assertEqual(rows[0]['message'], 'loud.whl')
+        self.assertEqual((rows[0]['current'], rows[0]['total']), (20, 100))
+
+    def test_launcher_consent_record_is_single_use_and_bounded(self):
+        self.lock('runtime-lock.json', {'groups': []})
+        now = datetime.datetime.utcnow().isoformat() + 'Z'
+        good = {'schema': 1, 'kind': 'team-gemx-terms', 'accepted_at': now, 'entry_sha256': ''}
+        code = r'''
+$script:entryPath = ''
+$ConsentRecord = $env:QA_RECORD
+try { Confirm-GemxTerms; Write-Host 'RESULT=accepted' } catch { Write-Host ('RESULT=' + $_.Exception.Message) }
+'''
+        stale = self.root/'stale.json'
+        stale.write_text(json.dumps(dict(good, accepted_at='2001-01-01T00:00:00Z')), encoding='utf-8')
+        out = b' '.join(self.run_ps(code, QA_RECORD=str(stale)).split())
+        self.assertIn(b'RESULT=The launcher consent record does not match this release or has expired', out)
+        self.assertTrue(stale.is_file())
+        other = self.root/'other.json'
+        other.write_text(json.dumps(dict(good, kind='something-else')), encoding='utf-8')
+        self.assertIn(b'does not match this release or has expired',
+                      b' '.join(self.run_ps(code, QA_RECORD=str(other)).split()))
+        live = self.root/'live.json'
+        live.write_text(json.dumps(good), encoding='utf-8')
+        self.assertIn(b'RESULT=accepted', b' '.join(self.run_ps(code, QA_RECORD=str(live)).split()))
+        self.assertFalse(live.exists())  # consumed, so it cannot be replayed
 
 
 if __name__ == '__main__':
