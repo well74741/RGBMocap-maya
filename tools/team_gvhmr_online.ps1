@@ -19,7 +19,7 @@ param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
 $ErrorActionPreference = 'Stop'
 
 $revision = 'b7ce9960f79711250547faba7b4c7c7a103dd0f2'
-$sourceSha = 'ffcb004214e487cb270886b089ec0f69e79e7496141875e5fce050594c6ae125'
+$sourceSha = '9d6d858963432f853b4b2b99133026265a9f4a781ea7c10fab2b639859815f3b'
 $sourceName = 'source.zip'
 if ($BodyEdition) {
     # The trusted release wrapper pins these values independently. Never learn
