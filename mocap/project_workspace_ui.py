@@ -57,7 +57,9 @@ DEFAULT_SETTINGS = {
 PROJECT_DEFAULT_GROUPS = ('flow_options', 'exmr_options', 'prompthmr_options', 'mamma_options', 'correction')
 BODY_DEFAULT_GROUPS = ('correction', 'processing_options')
 DEFAULT_RESOURCE_MODE = 'auto'
-GVHMR_DEFAULTS = dict(htd=True, footmr=True, handflow=True)
+# The HTD, FootMR and HandFlow models are optional downloads. Default them off
+# so a fresh install with the body models alone can reconstruct immediately.
+GVHMR_DEFAULTS = dict(htd=False, footmr=False, handflow=False)
 FLOW_DEFAULTS = dict(camera_interval=0, vggt_opt=DEFAULT_ENABLED, fast_sam=True, sam_batch4=True, sam_gpu_crop=True,
                      sam_hand_stride4=True, hamer=False)
 

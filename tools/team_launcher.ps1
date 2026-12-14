@@ -71,16 +71,16 @@ $xaml = @'
       <StackPanel>
         <TextBlock Text="选择要使用的能力" FontSize="12" Foreground="#7F8EA3" Margin="2,0,0,8"/>
         <StackPanel Orientation="Horizontal">
-          <RadioButton Name="RouteGemx" GroupName="route" IsChecked="True" Foreground="#E6EDF5" FontSize="13">
+          <RadioButton Name="RouteGvhmr" GroupName="route" IsChecked="True" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,26,0">
-              <TextBlock Text="GEM-X（推荐）" FontWeight="SemiBold"/>
-              <TextBlock Text="全程从共享盘安装，不需外网、不需 SMPL-X" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="GVHMR（推荐）" FontWeight="SemiBold"/>
+              <TextBlock Text="体积小，效果稳定；首次准备 SMPL-X 和 4 个模型" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
-          <RadioButton Name="RouteGvhmr" GroupName="route" Foreground="#E6EDF5" FontSize="13">
+          <RadioButton Name="RouteGemx" GroupName="route" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,0,0">
-              <TextBlock Text="GVHMR" FontWeight="SemiBold"/>
-              <TextBlock Text="既有流程，首次需要外网和自备 SMPL-X" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="GEM-X（暂不启用）" FontWeight="SemiBold"/>
+              <TextBlock Text="占空间大，试用中；等 GVHMR 流程稳定后再评估" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
         </StackPanel>
@@ -122,6 +122,8 @@ $xaml = @'
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <TextBlock Name="NoteText" Grid.Column="0" FontSize="11" Foreground="#66758A" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      <Button Name="DefaultsButton" Grid.Column="1" Content="关闭缺失的增强项" Padding="18,9" Margin="0,0,10,0"
+              Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
       <Button Name="FixButton" Grid.Column="1" Content="开启长路径" Padding="18,9" Margin="0,0,10,0"
               Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
       <Button Name="PrimaryButton" Grid.Column="2" Content="开始安装" Padding="26,10"
@@ -134,7 +136,7 @@ $xaml = @'
 $reader = New-Object Xml.XmlNodeReader ([xml]$xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
-                  'ConsentBox','LogScroll','LogBox','NoteText','FixButton','PrimaryButton') {
+                  'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','PrimaryButton') {
     $window | Add-Member -MemberType NoteProperty -Name $name -Value ($window.FindName($name)) -Force
 }
 
@@ -243,6 +245,22 @@ function Update-Chips {
     return @{Long = $longPath; Gpu = $gpu; Free = $free}
 }
 
+function Get-BodyAddons {
+    # Which of the three optional add-ons are still enabled in the saved defaults.
+    $config = Join-Path $bodyApp 'config/local.json'
+    if (!(Test-Path -LiteralPath $config)) { return @() }
+    try {
+        Add-Type -AssemblyName System.Web.Extensions
+        $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+        $data = $serializer.DeserializeObject([IO.File]::ReadAllText($config))
+        $options = $data['default_settings']['gvhmr_options']
+        if ($options -isnot [System.Collections.IDictionary]) { return @() }
+        $enabled = @()
+        foreach ($key in 'htd', 'footmr', 'handflow') { if ($options[$key] -eq $true) { $enabled += $key } }
+        return $enabled
+    } catch { return @() }
+}
+
 function Get-State {
     $gemx = Test-Path -LiteralPath $gemxReady
     $body = Test-Path -LiteralPath (Join-Path $bodyApp 'RGBMoCap.cmd')
@@ -266,10 +284,20 @@ function Show-Idle([bool]$resetBar) {
     } else {
         $window.PrimaryButton.Content = '开始安装'
         $window.StageText.Text = '尚未安装'
-        $window.DetailText.Text = '点「开始安装」，全部从共享盘完成，本机不需要联网。'
+        $window.DetailText.Text = if ($selected -eq 'gemx') {
+            '点「开始安装」，全部从共享盘完成，本机不需要联网。'
+        } else {
+            '点「开始安装」会打开命令行窗口：先选一次本人获准的 SMPL-X，确认后下载运行环境。'
+        }
         $window.ConsentBox.Visibility = if ($selected -eq 'gemx') { 'Visible' } else { 'Collapsed' }
     }
     $window.PrimaryButton.IsEnabled = $true
+    $addons = if ($selected -eq 'body' -and $installed) { @(Get-BodyAddons) } else { @() }
+    $window.DefaultsButton.Visibility = if ($addons.Count) { 'Visible' } else { 'Collapsed' }
+    if ($addons.Count) {
+        $window.DetailText.Text = ('HTD / FootMR / HandFlow 仍处于开启，但它们的模型没有准备好；' +
+            '先关掉这三项才能重建。点右边的按钮一次即可。')
+    }
     $window.NoteText.Text = if ($selected -eq 'gemx') {
         'GEM-X 需要 Turing 或更新的 NVIDIA 显卡、R580 以上驱动；首次约 55 GiB 空间。'
     } else {
@@ -395,6 +423,22 @@ function Open-Installed([string]$route) {
 
 $window.RouteGemx.Add_Checked({ Show-Idle $true })
 $window.RouteGvhmr.Add_Checked({ Show-Idle $true })
+$window.DefaultsButton.Add_Click({
+    $script = Join-Path $PSScriptRoot 'team_body_defaults.ps1'
+    if (!(Test-Path -LiteralPath $script)) {
+        $window.NoteText.Text = '共享盘上缺少 tools\team_body_defaults.ps1。'
+        return
+    }
+    try {
+        $out = & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
+            -NoLogo -NoProfile -ExecutionPolicy Bypass -File $script -AppRoot $bodyApp 2>&1
+        foreach ($line in @($out)) { Add-Log ([string]$line) }
+    } catch {
+        Add-Log ('无法修改默认设置：' + $_.Exception.Message)
+    }
+    Show-Idle $false
+})
+
 $window.FixButton.Add_Click({
     $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
     try {
@@ -440,7 +484,7 @@ Show-Idle $true
 
 if ($SelfTest) {
     $found = @('RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
-               'ConsentBox','LogBox','NoteText','FixButton','PrimaryButton') |
+               'ConsentBox','LogBox','NoteText','FixButton','DefaultsButton','PrimaryButton') |
         Where-Object { $window.FindName($_) }
     Write-Host ('controls=' + ($found -join ','))
     Write-Host ('longPath=' + $state.Long + ' free=' + $state.Free)

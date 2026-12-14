@@ -144,7 +144,7 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT 加速'], '开启')
         self.assertEqual(preview['MAMMA']['VGGT-Ω OPT 加速'], '开启')
         self.assertEqual(preview['ExMR'], {'相机': '固定相机', '平滑动作': '开启', '细化相机旋转': '关闭'})
-        self.assertEqual(preview['GVHMR'], {'HTD 身体细化': '开启', 'FootMR 足部细化': '开启', 'HandFlow 手指动捕': '开启'})
+        self.assertEqual(preview['GVHMR'], {'HTD 身体细化': '关闭', 'FootMR 足部细化': '关闭', 'HandFlow 手指动捕': '关闭'})
         self.assertEqual(preview['计算资源'], {'资源模式': '自动'})
         self.assertEqual(preview['PromptHMR'], {'相机': '固定相机', '互动提示': '开启'})
         self.assertEqual(preview['动作校正'], {'校正模式': '平地', '锁定强度': '普通',
@@ -258,6 +258,7 @@ class DefaultSettingsTest(unittest.TestCase):
         window = self.window()
         self.switch(window, 'gvhmr')
         window.htd_refine.setChecked(False)
+        window.footmr_refine.setChecked(True)  # the built-in default is off for every add-on
         window.handflow_refine.setChecked(False)
         self.switch(window, 'exmr')
         window.camera_tools.restore_background({'flowhmr': True, 'exmr': True})
