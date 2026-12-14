@@ -349,13 +349,40 @@ function Start-CompanyInstall([string]$route) {
     $script:timer.Start()
 }
 
-function Open-Installed([string]$route) {
-    # Start the installed program directly: the entry scripts would only do the
-    # same launch after rechecking everything, with an extra console window.
-    $app = if ($route -eq 'body') { $bodyApp } else { $localApp }
-    $entry = Join-Path $app 'RGBMoCap.cmd'
-    if (Test-Path -LiteralPath $entry) {
+function Start-Detached([string]$app) {
+    # Run the program itself, not RGBMoCap.cmd: the batch file always owns a
+    # console window. A hidden console Python still writes its output to a log,
+    # so a failed start can be shown instead of vanishing.
+    $python = Join-Path $app 'runtime/python.exe'
+    if (!(Test-Path -LiteralPath $python)) {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $app -ArgumentList '/c', 'RGBMoCap.cmd'
+        return
+    }
+    $logDir = Join-Path $app '.setup/logs'
+    $null = [IO.Directory]::CreateDirectory($logDir)
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $out = Join-Path $logDir ('app-' + $stamp + '.log')
+    $err = Join-Path $logDir ('app-' + $stamp + '.err.log')
+    $process = Start-Process -FilePath $python -WorkingDirectory $app -WindowStyle Hidden -PassThru `
+        -ArgumentList @('-I', '-X', 'utf8', '-u', '-B', 'launch_source.py') `
+        -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $process.WaitForExit(2500)
+    $process.Refresh()
+    if ($process.HasExited) {
+        Write-Host ''
+        Write-Host '程序启动后立刻退出了，日志：'
+        $printed = $false
+        foreach ($line in (Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
+        foreach ($line in (Get-Content -LiteralPath $err -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
+        if (!$printed) { Write-Host ('（没有输出；日志：' + $out + '）') }
+        return
+    }
+}
+
+function Open-Installed([string]$route) {
+    $app = if ($route -eq 'body') { $bodyApp } else { $localApp }
+    if (Test-Path -LiteralPath (Join-Path $app 'runtime/python.exe')) {
+        Start-Detached $app
     } elseif ($route -eq 'body') {
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
     } else {
