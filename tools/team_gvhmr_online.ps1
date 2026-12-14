@@ -80,14 +80,19 @@ function Write-State([string]$Path, [string]$Kind, [string]$InputSha) {
     } finally { [IO.File]::Delete($temp) }
 }
 
-function Read-State([string]$Path, [string]$Kind) {
+function Read-State([string]$Path, [string]$Kind, [switch]$AllowOlder) {
     $item = Get-PlainItem $Path $false -Optional
     if (!$item) { return }
     if ($item.Length -gt 4096) { throw "Invalid Team GVHMR Online record: $Path" }
     $record = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($record.schema -isnot [int] -or $record.schema -ne 1 -or $record.kind -cne $Kind -or
-        $record.operator_sid -cne $operatorSid -or $record.revision -cne $revision -or $record.source_sha256 -cne $sourceSha) {
-        throw "Record does not match this operator and pinned release: $Path. Existing data was preserved."
+        $record.operator_sid -cne $operatorSid) {
+        throw "Record does not belong to this operator and kind: $Path. Existing data was preserved."
+    }
+    if ($record.revision -cne $revision -or $record.source_sha256 -cne $sourceSha) {
+        # A working install from an earlier team release keeps working. It is
+        # never upgraded in place; the cleanup tool reinstalls the current one.
+        if (!$AllowOlder) { throw "Record does not match this pinned release: $Path. Existing data was preserved." }
     }
     return $record
 }
@@ -516,11 +521,11 @@ try {
         Confirm-OnlineSetup
         Install-PinnedSource
     }
-    if (!(Read-State (Join-Path $app $ownerName) 'owner')) {
+    if (!(Read-State (Join-Path $app $ownerName) 'owner' -AllowOlder)) {
         throw "Not a Team GVHMR Online-managed app: $app. Existing files were preserved."
     }
-    $approved = Read-State $approval 'network-approved'
-    if (Read-State $ready 'ready') {
+    $approved = Read-State $approval 'network-approved' -AllowOlder
+    if (Read-State $ready 'ready' -AllowOlder) {
         if (!$approved -or !(Test-RuntimeReady)) {
             throw "The prepared app has incomplete local state: $app. Ask the maintainer; no repair downloads were attempted."
         }
