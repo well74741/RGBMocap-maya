@@ -2,7 +2,7 @@
 <#
     Remove local Team RGB MoCap data on this machine.
 
-    Never touches the team share, and never deletes anything outside the two
+    Never touches the team share, and never deletes anything outside the known
     per-user install roots. Levels:
       A  download caches only: the install keeps working.
       B  caches and models: the program keeps working; GEM-X re-imports models
@@ -18,11 +18,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The launcher reads this output from a redirected file; keep it UTF-8.
+if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) }
 
 $known = [ordered]@{
     'GEM-X（实时试用版）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
     'GVHMR（身体精简版）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
     'GVHMR（旧版完整安装）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam'
+    'GVHMR（旧版联网安装）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR'
 }
 if (!$Root) { $Root = @($known.Values) }
 

@@ -22,7 +22,24 @@ $gemxScript = if ($gemxRoot) { Join-Path $gemxRoot 'tools/team_gemx.ps1' } else 
 $gvhmrScript = Join-Path $share 'tools/team_start.ps1'
 $localApp = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX/app'
 $gemxReady = Join-Path $localApp '.rgbmocap-team-gemx-ready.json'
-$bodyApp = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody/app'
+$bodyRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
+$bodyApp = Join-Path $bodyRoot 'app'
+$bodyReady = Join-Path $bodyApp '.rgbmocap-team-gvhmr-online-ready.json'
+$gemxLocal = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
+$bodyScript = Join-Path $share 'tools/team_gvhmr_body.ps1'
+$onlineScript = Join-Path $share 'tools/team_gvhmr_online.ps1'
+$cleanupScript = Join-Path $PSScriptRoot 'team_cleanup_install.ps1'
+$localRoots = @(
+    @{Label = 'GEM-X（实时试用版）'; Path = $gemxLocal},
+    @{Label = 'GVHMR（身体精简版）'; Path = $bodyRoot},
+    @{Label = 'GVHMR（旧版完整安装）'; Path = (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam')},
+    @{Label = 'GVHMR（旧版联网安装）'; Path = (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR')}
+)
+# Older GVHMR installs still open through the console router, which prefers them.
+$legacyApps = @(
+    (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam/app'),
+    (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR/app')
+)
 
 function Get-LongPathPolicy {
     try {
@@ -107,13 +124,27 @@ $xaml = @'
                 Content="我已阅读并接受 GEM-X 源码与权重的 NVIDIA Open Model License、SOMA-X 的 Apache-2.0 等条款（共享盘 gemx-payload\licenses）"/>
     </StackPanel>
 
-    <Border Grid.Row="4" Background="#0B0F14" CornerRadius="10" Margin="0,16,0,0" Padding="12">
-      <ScrollViewer Name="LogScroll" VerticalScrollBarVisibility="Auto">
-        <TextBox Name="LogBox" Background="Transparent" BorderThickness="0" Foreground="#8FA0B5"
-                 FontFamily="Consolas" FontSize="11" IsReadOnly="True" TextWrapping="NoWrap"
-                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"/>
-      </ScrollViewer>
-    </Border>
+    <Grid Grid.Row="4" Margin="0,16,0,0">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <Expander Name="MayaGuide" Grid.Row="0" Margin="0,0,0,10" Foreground="#B7C4D4">
+        <Expander.Header>
+          <TextBlock Text="装好之后：把动作发送到 Maya（点开看这一步的完整操作）" FontSize="12"/>
+        </Expander.Header>
+        <Border Background="#161C26" CornerRadius="8" Padding="14,12" Margin="0,6,0,0">
+          <TextBlock Name="MayaSteps" FontSize="12" Foreground="#B7C4D4" TextWrapping="Wrap" LineHeight="21"/>
+        </Border>
+      </Expander>
+      <Border Grid.Row="1" Background="#0B0F14" CornerRadius="10" Padding="12">
+        <ScrollViewer Name="LogScroll" VerticalScrollBarVisibility="Auto">
+          <TextBox Name="LogBox" Background="Transparent" BorderThickness="0" Foreground="#8FA0B5"
+                   FontFamily="Consolas" FontSize="11" IsReadOnly="True" TextWrapping="NoWrap"
+                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"/>
+        </ScrollViewer>
+      </Border>
+    </Grid>
 
     <Grid Grid.Row="5" Margin="0,18,0,0">
       <Grid.ColumnDefinitions>
@@ -122,10 +153,14 @@ $xaml = @'
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <TextBlock Name="NoteText" Grid.Column="0" FontSize="11" Foreground="#66758A" VerticalAlignment="Center" TextWrapping="Wrap"/>
-      <Button Name="DefaultsButton" Grid.Column="1" Content="关闭缺失的增强项" Padding="18,9" Margin="0,0,10,0"
-              Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
-      <Button Name="FixButton" Grid.Column="1" Content="开启长路径" Padding="18,9" Margin="0,0,10,0"
-              Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Name="CleanupButton" Content="清理本机数据…" Padding="16,9" Margin="0,0,10,0"
+                Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
+        <Button Name="DefaultsButton" Content="关闭缺失的增强项" Padding="16,9" Margin="0,0,10,0"
+                Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
+        <Button Name="FixButton" Content="开启长路径" Padding="16,9" Margin="0,0,10,0"
+                Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
+      </StackPanel>
       <Button Name="PrimaryButton" Grid.Column="2" Content="开始安装" Padding="26,10"
               Background="#4EA1FF" Foreground="#08121F" BorderThickness="0" FontWeight="SemiBold" FontSize="13"/>
     </Grid>
@@ -136,11 +171,33 @@ $xaml = @'
 $reader = New-Object Xml.XmlNodeReader ([xml]$xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
-                  'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','PrimaryButton') {
+                  'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
+                  'MayaGuide','MayaSteps','PrimaryButton') {
     $window | Add-Member -MemberType NoteProperty -Name $name -Value ($window.FindName($name)) -Force
 }
 
+# Written once; the panel is collapsed until a member opens it.
+$window.MayaSteps.Text = @'
+第 1 步  Maya 里打开你的角色场景（建议先另存一份测试副本）。
+
+第 2 步  把共享盘 ..\RGBMoCap\RGBMoCap_Maya_Start.py 直接拖进 Maya 视口。
+         会弹出「RGBMoCap · Maya Connect」悬浮面板，把它留在打开状态；关掉就收不到动作了。
+
+第 3 步  回到桌面端：载入视频，重建 3D 动作，选中要用的片段，点右侧「发送到 Maya…」。
+         列表里选刚才那个 Maya 窗口（多开 Maya 时看清版本和场景名）。
+
+第 4 步  Maya 面板里：把播放头放到准备写入的起始帧，选中收到的动作，点「导入所选动作」。
+         先在视口里看简模，不合适就拖首尾裁剪。
+
+第 5 步  在视口选中角色，目标下拉选角色（或点「使用选中角色」），
+         再点「应用到当前动画层…」，选 插入 / 覆盖 / 全部替换，确认后写入。
+
+说明：一次只发送一个片段；「已提交到 Maya」只代表进了队列，是否导入成功要在 Maya 里确认。
+不在同一台电脑时：用桌面端「文件 → 导出」存 FBX，拷过去后在 Maya 面板「高级选项」里点「导入本地 FBX」（勾选含前置 T 姿势参考帧）。
+'@
+
 $script:child = $null
+$script:bodyCopied = $null
 $script:outFile = ''
 $script:errFile = ''
 $script:outOffset = 0
@@ -199,7 +256,7 @@ function Update-FromLine([string]$line) {
         $phase = [string]$e.phase
         $script:stage = $phase
         switch ($phase) {
-            'check'   { Set-Progress 2 (Get-PhaseStage $phase) '' }
+            'check'   { Set-Progress 2 (Get-PhaseStage $phase) ([string]$e.message) }
             'cache'   {
                 $share = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
                 Set-Progress (2 + 26 * $share) '从共享盘复制运行依赖' ([string]$e.message)
@@ -261,10 +318,23 @@ function Get-BodyAddons {
     } catch { return @() }
 }
 
+function Get-LocalRoots {
+    # Roots that hold an install; a lone lock file is not worth a hint.
+    # Sizes are measured inside the cleanup panel.
+    return @($localRoots | Where-Object { Test-Path -LiteralPath (Join-Path $_.Path 'app') })
+}
+
 function Get-State {
+    # Ready flags, not app folders: an interrupted install leaves the folder.
     $gemx = Test-Path -LiteralPath $gemxReady
-    $body = Test-Path -LiteralPath (Join-Path $bodyApp 'RGBMoCap.cmd')
-    return @{Gemx = $gemx; Body = $body}
+    $body = Test-Path -LiteralPath $bodyReady
+    $partial = @{
+        gemx = (!$gemx -and (Test-Path -LiteralPath $localApp))
+        body = (!$body -and (Test-Path -LiteralPath $bodyApp))
+    }
+    $legacy = @($legacyApps | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'RGBMoCap.cmd') } | Select-Object -First 1)
+    $legacy = if ($legacy.Count) { $legacy[0] } else { '' }
+    return @{Gemx = $gemx; Body = $body; Partial = $partial; Legacy = $legacy}
 }
 
 function Show-Idle([bool]$resetBar) {
@@ -274,22 +344,33 @@ function Show-Idle([bool]$resetBar) {
     }
     $state = Get-State
     $selected = if ($window.RouteGvhmr.IsChecked) { 'body' } else { 'gemx' }
-    $installed = if ($selected -eq 'gemx') { $state.Gemx } else { $state.Body }
+    $installed = if ($selected -eq 'gemx') { $state.Gemx } else { $state.Body -or [bool]$state.Legacy }
     if ($resetBar) { Set-Progress 0 '准备就绪' ''; $window.Bar.Value = if ($installed) { 100 } else { 0 } }
+    $window.ConsentBox.Content = if ($selected -eq 'gemx') {
+        '我已阅读并接受 GEM-X 源码与权重的 NVIDIA Open Model License、SOMA-X 的 Apache-2.0 等条款（共享盘 gemx-payload\licenses）'
+    } else {
+        '我已阅读 GVHMR、SMPL-X 与四个公开模型的许可条款，并授权本次联网安装（启动器不会代你接受任何第三方条款）'
+    }
     if ($installed) {
         $window.PrimaryButton.Content = '打开 RGBMoCap'
         $window.StageText.Text = '已安装，可以直接打开'
-        $window.DetailText.Text = '双击开始安装的条目也可以，效果相同。'
+        $window.DetailText.Text = '装好之后展开上面的「发送到 Maya」，照着五步就能接到角色上。'
         $window.ConsentBox.Visibility = 'Collapsed'
+    } elseif ($state.Partial[$selected]) {
+        $window.PrimaryButton.Content = '继续安装'
+        $window.StageText.Text = '上次安装没有完成'
+        $window.DetailText.Text = ('点「继续安装」会接着上次的进度，已经下载、校验过的文件不重下。' +
+            '想从头来，先点「清理本机数据」选「全部删除」。')
+        $window.ConsentBox.Visibility = 'Visible'
     } else {
         $window.PrimaryButton.Content = '开始安装'
         $window.StageText.Text = '尚未安装'
         $window.DetailText.Text = if ($selected -eq 'gemx') {
             '点「开始安装」，全部从共享盘完成，本机不需要联网。'
         } else {
-            '点「开始安装」会打开命令行窗口：先选一次本人获准的 SMPL-X，确认后下载运行环境。'
+            '点「开始安装」：先选一次本人获准的 SMPL-X，勾上条款，下载和安装都在这个窗口里走。'
         }
-        $window.ConsentBox.Visibility = if ($selected -eq 'gemx') { 'Visible' } else { 'Collapsed' }
+        $window.ConsentBox.Visibility = 'Visible'
     }
     $window.PrimaryButton.IsEnabled = $true
     $addons = if ($selected -eq 'body' -and $installed) { @(Get-BodyAddons) } else { @() }
@@ -298,33 +379,77 @@ function Show-Idle([bool]$resetBar) {
         $window.DetailText.Text = ('HTD / FootMR / HandFlow 仍处于开启，但它们的模型没有准备好；' +
             '先关掉这三项才能重建。点右边的按钮一次即可。')
     }
-    $window.NoteText.Text = if ($selected -eq 'gemx') {
+    $old = @(Get-LocalRoots)
+    $window.CleanupButton.Visibility = if ($old.Count) { 'Visible' } else { 'Collapsed' }
+    $current = if ($selected -eq 'gemx') { $gemxLocal } else { $bodyRoot }
+    if ($selected -eq 'body' -and !$state.Body -and $state.Legacy) {
+        $current = Split-Path -Parent $state.Legacy
+        $window.DetailText.Text = ('这台电脑用的是旧版 GVHMR 安装，照常打开即可，不会再装一份。' +
+            '想换成精简版：先「清理本机数据 → 全部删除」，再回来安装。')
+    }
+    $others = @($old | Where-Object { $_.Path -ne $current })
+    $note = if ($selected -eq 'gemx') {
         'GEM-X 需要 Turing 或更新的 NVIDIA 显卡、R580 以上驱动；首次约 55 GiB 空间。'
     } else {
-        'GVHMR 首次需要外网下载，并准备本人获准的 SMPLX_NEUTRAL.npz；会在命令行窗口继续。'
+        'GVHMR 首次需要外网下载，并准备本人获准的 SMPLX_NEUTRAL.npz；安装与模型都在本窗口内完成。'
     }
+    if ($others.Count) {
+        $note += (' 本机还留着 ' + (($others | ForEach-Object { $_.Label }) -join '、') +
+            '，占着磁盘，可点「清理本机数据」释放。')
+    }
+    $window.NoteText.Text = $note
 }
 
-function Start-CompanyInstall([string]$route) {
-    if ($route -eq 'body') {
-        # The GVHMR flow asks for SMPL-X and consent on a console; keep it there.
-        $window.Hide()
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
-        $window.Close()
-        return
+function Get-BodyFile {
+    # The member supplies their own authorized SMPL-X. Nothing is downloaded and
+    # no upstream term is accepted here; the installer still validates the file.
+    $target = Join-Path (Join-Path $bodyRoot 'model-inputs') 'SMPLX_NEUTRAL.npz'
+    if (Test-Path -LiteralPath $target) { return $true }
+    # A resumed install may already hold the imported copy.
+    if (Test-Path -LiteralPath (Join-Path $bodyApp 'models/body_models/smplx/SMPLX_NEUTRAL.npz')) { return $true }
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    try {
+        $dialog.Title = '选择本人获准的 SMPLX_NEUTRAL.npz（SMPL-X v1.1 中性模型）'
+        $dialog.Filter = 'SMPLX_NEUTRAL.npz|SMPLX_NEUTRAL.npz'
+        $dialog.CheckFileExists = $true
+        if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
+        $source = $dialog.FileName
+    } finally { $dialog.Dispose() }
+    $info = Get-Item -LiteralPath $source -ErrorAction SilentlyContinue
+    if (!$info -or $info.Name -ine 'SMPLX_NEUTRAL.npz' -or $info.Length -lt 1000000 -or $info.Length -gt 512MB) {
+        [System.Windows.MessageBox]::Show('这个文件不像 SMPL-X 中性模型（约 100 MB 的 SMPLX_NEUTRAL.npz）。没有开始安装。', 'RGBMoCap') | Out-Null
+        return $false
     }
-    if (!$gemxScript -or !(Test-Path -LiteralPath $gemxScript)) {
-        [System.Windows.MessageBox]::Show('共享盘上找不到 GEM-X 安装入口。', 'RGBMoCap') | Out-Null
-        return
+    $folder = Join-Path $bodyRoot 'model-inputs'
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $temporary = Join-Path $folder ('.smplx-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($source, $temporary, $false)
+        [IO.File]::Move($temporary, $target)
+    } finally {
+        if ([IO.File]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
     }
+    Add-Log ('已放入本人获准的 SMPL-X：' + $target)
+    $script:bodyCopied = $target
+    return $true
+}
+
+function Start-Install([string]$route) {
+    $script:readyFlag = if ($route -eq 'gemx') { $gemxReady } else { $bodyReady }
+    # The approval record names the script that checks it; the body wrapper
+    # supplies the pinned release and forwards the record to that script.
+    $entry = if ($route -eq 'gemx') { $gemxScript } else { $onlineScript }
+    $launch = if ($route -eq 'gemx') { $gemxScript } else { $bodyScript }
     $stamp = Join-Path $env:TEMP ('rgmocap-consent-' + [guid]::NewGuid().ToString('N') + '.json')
     $record = @{
         schema = 1
-        kind = 'team-gemx-terms'
+        kind = $(if ($route -eq 'gemx') { 'team-gemx-terms' } else { 'team-gvhmr-online-consent' })
         accepted_at = (Get-Date).ToUniversalTime().ToString('o')
-        entry_sha256 = (Get-FileHash -LiteralPath $gemxScript -Algorithm SHA256).Hash.ToLowerInvariant()
+        entry_sha256 = (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash.ToLowerInvariant()
     }
     [IO.File]::WriteAllText($stamp, (ConvertTo-Json -InputObject $record -Compress), (New-Object Text.UTF8Encoding($false)))
+    $script:stampFile = $stamp
     $script:eventFile = Join-Path $env:TEMP ('rgmocap-events-' + [guid]::NewGuid().ToString('N') + '.jsonl')
     $script:outFile = Join-Path $env:TEMP ('rgmocap-run-' + [guid]::NewGuid().ToString('N') + '.log')
     $script:errFile = Join-Path $env:TEMP ('rgmocap-err-' + [guid]::NewGuid().ToString('N') + '.log')
@@ -334,10 +459,15 @@ function Start-CompanyInstall([string]$route) {
 
     $window.PrimaryButton.IsEnabled = $false
     $window.FixButton.IsEnabled = $false
+    $window.CleanupButton.IsEnabled = $false
     $window.LogBox.Text = ''
-    Set-Progress 1 '开始安装' '正在检查共享盘'
-    $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $gemxScript + '" -ConsentRecord "' +
-        $stamp + '" -EventLog "' + $script:eventFile + '"'
+    Set-Progress 1 '开始安装' '正在检查共享盘和本机状态'
+
+    $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $launch + '"'
+    if ($route -eq 'body') {
+        $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $bodyRoot + '" -PrepareOnly'
+    }
+    $argument += ' -ConsentRecord "' + $stamp + '" -EventLog "' + $script:eventFile + '"'
     $script:child = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
         -ArgumentList $argument -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $script:outFile -RedirectStandardError $script:errFile
@@ -361,17 +491,39 @@ function Start-CompanyInstall([string]$route) {
         if (!$script:child.HasExited) { return }
         $script:timer.Stop()
         $code = $script:child.ExitCode
+        # A resumed install that was already approved never reads the record.
+        # The log lines are already in the window and in the app's own logs.
+        $succeeded = ($code -eq 0 -and (Test-Path -LiteralPath $script:readyFlag))
+        $drop = @($script:stampFile, $script:eventFile)
+        if ($succeeded) { $drop += @($script:outFile, $script:errFile) }
+        foreach ($file in $drop) {
+            if ($file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        }
         $window.FixButton.IsEnabled = $true
         $window.PrimaryButton.IsEnabled = $true
-        if ($code -eq 0 -and (Test-Path -LiteralPath $gemxReady)) {
+        $window.CleanupButton.IsEnabled = $true
+        if ($succeeded) {
             Set-Progress 100 '安装完成' '正在打开 RGBMoCap'
             Show-Idle $false
             $window.StageText.Text = '安装完成'
+            $window.DetailText.Text = '展开上面的「发送到 Maya」，照着五步就能接到角色上。'
+            $window.ConsentBox.Visibility = 'Collapsed'
             $window.PrimaryButton.Content = '打开 RGBMoCap'
         } else {
             Set-Progress $window.Bar.Value '安装没有完成' '下面的日志是失败原因；把最后几行发回给维护者。'
             $window.PrimaryButton.Content = '重试安装'
             $window.ConsentBox.Visibility = 'Visible'
+            Add-Log ('完整日志：' + $script:outFile)
+            $rejected = ($script:logLines | Where-Object { $_ -match 'expected neutral SMPL-X NPZ format|Select the extracted neutral' })
+            if ($rejected -and $script:bodyCopied -and (Test-Path -LiteralPath $script:bodyCopied)) {
+                # Only the copy this window made; a file the member placed by hand stays.
+                Remove-Item -LiteralPath $script:bodyCopied -Force -ErrorAction SilentlyContinue
+                $script:bodyCopied = $null
+                $window.DetailText.Text = '选的文件不是 SMPL-X v1.1 中性模型，已移除这份副本；重试时会让你重新选择。'
+            } elseif ($rejected) {
+                $window.DetailText.Text = ('SMPL-X 文件格式不对。换一份正确的文件放到 ' +
+                    (Join-Path $bodyRoot 'model-inputs') + ' 再重试。')
+            }
         }
     })
     $script:timer.Start()
@@ -421,6 +573,155 @@ function Open-Installed([string]$route) {
     $window.Close()
 }
 
+function Show-Cleanup {
+    if (!(Test-Path -LiteralPath $cleanupScript)) {
+        [System.Windows.MessageBox]::Show('共享盘上缺少 tools\team_cleanup_install.ps1，无法清理。', 'RGBMoCap') | Out-Null
+        return
+    }
+    if ($script:child -and !$script:child.HasExited) {
+        [System.Windows.MessageBox]::Show('安装还在进行，等它结束再清理。', 'RGBMoCap') | Out-Null
+        return
+    }
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="清理本机数据" Height="560" Width="740"
+        WindowStartupLocation="CenterOwner" Background="#0F1319"
+        FontFamily="Microsoft YaHei UI" Foreground="#E6EDF5">
+  <Grid Margin="24,20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <StackPanel Grid.Row="0">
+      <TextBlock Text="清理本机数据" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+      <TextBlock Name="CleanSummary" Text="正在统计占用，几秒到半分钟…" FontSize="12"
+                 Foreground="#7F8EA3" Margin="0,6,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+    <TextBlock Grid.Row="1" FontSize="11" Foreground="#66758A" Margin="0,10,0,0" TextWrapping="Wrap"
+               Text="只处理本机 %LOCALAPPDATA% 下的安装目录。共享盘、Maya 的动作收藏和发送队列都不会被删除。"/>
+    <Border Grid.Row="2" Background="#0B0F14" CornerRadius="10" Margin="0,12,0,0" Padding="12">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <TextBox Name="CleanOut" Background="Transparent" BorderThickness="0" Foreground="#8FA0B5"
+                 FontFamily="Consolas" FontSize="11" IsReadOnly="True" TextWrapping="NoWrap"
+                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"/>
+      </ScrollViewer>
+    </Border>
+    <StackPanel Grid.Row="3" Margin="0,14,0,0">
+      <RadioButton Name="CleanA" GroupName="level" IsChecked="True" Foreground="#DCE6F2" FontSize="12"
+                   Content="只清下载缓存：安装照常能用，一般能腾出最多空间"/>
+      <RadioButton Name="CleanB" GroupName="level" Foreground="#DCE6F2" FontSize="12" Margin="0,7,0,0"
+                   Content="清缓存和模型：程序还能打开，下次用到时重新导入或下载模型"/>
+      <RadioButton Name="CleanC" GroupName="level" Foreground="#DCE6F2" FontSize="12" Margin="0,7,0,0"
+                   Content="全部删除：连安装目录里的工程和场景一起删，会再确认一次"/>
+    </StackPanel>
+    <Grid Grid.Row="4" Margin="0,16,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Name="CleanNote" Grid.Column="0" FontSize="11" Foreground="#66758A"
+                 VerticalAlignment="Center" TextWrapping="Wrap"/>
+      <Button Name="CleanCancel" Grid.Column="1" Content="关闭" Padding="18,9" Margin="0,0,10,0"
+              Background="#25303F" Foreground="#DCE6F2" BorderThickness="0"/>
+      <Button Name="CleanRun" Grid.Column="2" Content="开始清理" Padding="24,10"
+              Background="#FF8A7A" Foreground="#1A0F0C" BorderThickness="0" FontWeight="SemiBold" IsEnabled="False"/>
+    </Grid>
+  </Grid>
+</Window>
+'@
+    $clean = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader ([xml]$xaml)))
+    foreach ($name in 'CleanSummary','CleanOut','CleanA','CleanB','CleanC','CleanNote','CleanCancel','CleanRun') {
+        $script:cleanWindow = $clean
+        $clean | Add-Member -MemberType NoteProperty -Name $name -Value ($clean.FindName($name)) -Force
+    }
+    $clean.Owner = $window
+    $script:cleanLines = New-Object System.Collections.Generic.List[string]
+    $script:cleanPhase = 'list'
+    $script:cleanProc = $null
+    $script:cleanOut = ''
+    $script:cleanErr = ''
+    $script:cleanOffset = 0
+    $script:cleanErrOffset = 0
+    $script:cleanTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:cleanTimer.Interval = [TimeSpan]::FromMilliseconds(400)
+
+    $script:startClean = {
+        param([string]$Arguments)
+        $script:cleanOut = Join-Path $env:TEMP ('rgmocap-clean-' + [guid]::NewGuid().ToString('N') + '.log')
+        $script:cleanErr = $script:cleanOut + '.err.log'
+        $script:cleanOffset = 0
+        $script:cleanErrOffset = 0
+        $script:cleanLines.Clear()
+        $script:cleanWindow.CleanOut.Text = ''
+        $script:cleanProc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
+            -ArgumentList $Arguments -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput $script:cleanOut -RedirectStandardError $script:cleanErr
+        $script:cleanTimer.Start()
+    }
+
+    $script:cleanTimer.Add_Tick({
+        $out = Read-New $script:cleanOut ([ref]$script:cleanOffset)
+        $err = Read-New $script:cleanErr ([ref]$script:cleanErrOffset)
+        foreach ($chunk in @($out, $err)) {
+            if (!$chunk) { continue }
+            foreach ($line in ($chunk -split "`r?`n")) { if ($line) { $script:cleanLines.Add($line) } }
+        }
+        if ($out -or $err) {
+            $script:cleanWindow.CleanOut.Text = ($script:cleanLines -join "`r`n")
+            $script:cleanWindow.CleanOut.ScrollToEnd()
+        }
+        if (!$script:cleanProc) { return }
+        $script:cleanProc.Refresh()
+        if (!$script:cleanProc.HasExited) { return }
+        $script:cleanTimer.Stop()
+        foreach ($file in @($script:cleanOut, $script:cleanErr)) {
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+        $script:cleanWindow.CleanRun.IsEnabled = $true
+        if ($script:cleanPhase -eq 'list') {
+            $script:cleanWindow.CleanSummary.Text = '统计完成。选一种清理方式，再点「开始清理」。'
+        } else {
+            $script:cleanWindow.CleanSummary.Text = '清理结束。'
+            $script:cleanWindow.CleanNote.Text = '本机状态已刷新；需要的话可以再清一次。'
+            $null = Update-Chips
+            Show-Idle $false
+        }
+    })
+
+    $clean.CleanCancel.Add_Click({ $script:cleanWindow.Close() })
+    $clean.CleanRun.Add_Click({
+        if ($script:cleanPhase -ne 'list') { return }
+        if (!$script:cleanProc -or !$script:cleanProc.HasExited) { return }
+        $level = if ($script:cleanWindow.CleanC.IsChecked) { 'C' } elseif ($script:cleanWindow.CleanB.IsChecked) { 'B' } else { 'A' }
+        if ($level -eq 'C') {
+            $message = "全部删除会连同安装目录里的工程和场景一起删掉：`n`n" +
+                (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam*\app\projects') +
+                "`n`n要保留的工程先复制出去。继续吗？"
+            $answer = [System.Windows.MessageBox]::Show($message, 'RGBMoCap', 'OKCancel', 'Warning')
+            if ($answer -ne 'OK') { return }
+        }
+        $script:cleanPhase = 'run'
+        $script:cleanWindow.CleanRun.IsEnabled = $false
+        $script:cleanWindow.CleanNote.Text = '正在清理，别关这个窗口…'
+        $script:cleanWindow.CleanSummary.Text = '正在清理…'
+        $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $cleanupScript + '" -Level ' + $level + ' -Yes'
+        & $script:startClean $argument
+    })
+
+    $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $cleanupScript + '" -ListOnly'
+    & $script:startClean $argument
+    $null = $clean.ShowDialog()
+    $script:cleanTimer.Stop()
+    if ($script:cleanProc -and !$script:cleanProc.HasExited) {
+        try { Stop-Process -Id $script:cleanProc.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+}
+
 $window.RouteGemx.Add_Checked({ Show-Idle $true })
 $window.RouteGvhmr.Add_Checked({ Show-Idle $true })
 $window.DefaultsButton.Add_Click({
@@ -439,6 +740,8 @@ $window.DefaultsButton.Add_Click({
     Show-Idle $false
 })
 
+$window.CleanupButton.Add_Click({ Show-Cleanup })
+
 $window.FixButton.Add_Click({
     $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
     try {
@@ -455,26 +758,39 @@ $window.PrimaryButton.Add_Click({
     if ($script:child -and !$script:child.HasExited) { return }
     $route = if ($window.RouteGvhmr.IsChecked) { 'body' } else { 'gemx' }
     $state = Get-State
+    if ($route -eq 'body' -and !$state.Body -and $state.Legacy) {
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
+        $window.Close()
+        return
+    }
     $installed = if ($route -eq 'gemx') { $state.Gemx } else { $state.Body }
     if ($installed) { Open-Installed $route; return }
     $chips = Update-Chips
-    if ($route -eq 'gemx') {
-        if (!$chips.Gpu) {
-            $script:logLines.Clear()
-            Add-Log 'GEM-X 需要 Turing 或更新的 NVIDIA 显卡，这台机器没有检测到。'
-            Add-Log '可以先选 GVHMR 路线，或确认显卡与驱动后再试。'
+    if ($route -eq 'gemx' -and !$chips.Gpu) {
+        $script:logLines.Clear()
+        Add-Log 'GEM-X 需要 Turing 或更新的 NVIDIA 显卡，这台机器没有检测到。'
+        Add-Log '可以先选 GVHMR 路线，或确认显卡与驱动后再试。'
+        return
+    }
+    if (!$chips.Long) {
+        $window.NoteText.Text = '先点右边的「开启长路径」；安装器会创建超过 260 字符的路径。'
+        return
+    }
+    if (!$window.ConsentBox.IsChecked) {
+        $window.NoteText.Text = '请先勾选上面的条款确认。'
+        return
+    }
+    if ($route -eq 'body') {
+        if (!(Test-Path -LiteralPath $bodyScript) -or !(Test-Path -LiteralPath $onlineScript)) {
+            [System.Windows.MessageBox]::Show('共享盘上缺少 GVHMR 安装脚本，请联系维护者。', 'RGBMoCap') | Out-Null
             return
         }
-        if (!$chips.Long) {
-            $window.NoteText.Text = '请先点右边的「开启长路径」，或者手动用管理员权限开启。'
-            return
-        }
-        if (!$window.ConsentBox.IsChecked) {
-            $window.NoteText.Text = '请先勾选上面的条款确认。'
+        if (!(Get-BodyFile)) {
+            $window.NoteText.Text = '没有选定 SMPL-X，安装没有开始。'
             return
         }
     }
-    Start-CompanyInstall $route
+    Start-Install $route
 })
 
 $initial = Get-State
@@ -484,7 +800,8 @@ Show-Idle $true
 
 if ($SelfTest) {
     $found = @('RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
-               'ConsentBox','LogBox','NoteText','FixButton','DefaultsButton','PrimaryButton') |
+               'ConsentBox','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
+               'MayaGuide','MayaSteps','PrimaryButton') |
         Where-Object { $window.FindName($_) }
     Write-Host ('controls=' + ($found -join ','))
     Write-Host ('longPath=' + $state.Long + ' free=' + $state.Free)

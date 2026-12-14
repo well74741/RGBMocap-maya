@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Prepare or launch the separate Team GVHMR online app.
@@ -15,8 +15,41 @@
 #>
 [CmdletBinding()]
 param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
-      [switch]$BodyEdition, [string]$ReleaseRevision, [string]$ReleaseSha256)
+      [switch]$BodyEdition, [string]$ReleaseRevision, [string]$ReleaseSha256,
+      [string]$ConsentRecord, [string]$EventLog)
 $ErrorActionPreference = 'Stop'
+
+function Write-TeamEvent([string]$Phase, [string]$Message, [int]$Current = 0, [int]$Total = 0) {
+    # Optional machine-readable progress for the Team launcher window. The
+    # console transcript above stays the authoritative record of this run.
+    if (!$EventLog) { return }
+    try {
+        $record = @{phase = $Phase; message = $Message; current = $Current; total = $Total}
+        $line = (ConvertTo-Json -InputObject $record -Compress) + "`n"
+        [IO.File]::AppendAllText($EventLog, $line, (New-Object Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+$script:consentFromLauncher = $false
+
+function Test-ConsentRecord {
+    # A short-lived record written by the Team launcher after the member ticks
+    # the approval box in that window. It authorizes this run only, and it does
+    # not accept any upstream term on the member's behalf.
+    if (!$ConsentRecord -or !(Test-Path -LiteralPath $ConsentRecord)) { return $false }
+    try {
+        $data = Get-Content -LiteralPath $ConsentRecord -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($data.schema -ne 1 -or $data.kind -cne 'team-gvhmr-online-consent') { return $false }
+        $entry = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($data.entry_sha256 -cne $entry) { return $false }
+        $accepted = [datetimeoffset]::Parse([string]$data.accepted_at, [Globalization.CultureInfo]::InvariantCulture)
+        if ([math]::Abs(((Get-Date).ToUniversalTime() - $accepted.UtcDateTime).TotalMinutes) -gt 15) { return $false }
+        Write-Host 'Network setup was approved in the Team launcher window.'
+        return $true
+    } catch { return $false } finally {
+        Remove-Item -LiteralPath $ConsentRecord -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $revision = 'b7ce9960f79711250547faba7b4c7c7a103dd0f2'
 $sourceSha = '9d6d858963432f853b4b2b99133026265a9f4a781ea7c10fab2b639859815f3b'
@@ -187,6 +220,13 @@ function Confirm-OnlineSetup {
     Write-Host 'SMPL-X: https://smpl-x.is.tue.mpg.de/modellicense.html'
     Write-Host "SMPL-X v1.1 is not downloaded here. Obtain your own authorized $bodyName from $bodySite"
     Write-Host 'YES authorizes network setup in this local app (including retries); it does not accept any upstream terms.'
+    if (!$script:consentFromLauncher -and (Test-ConsentRecord)) { $script:consentFromLauncher = $true }
+    if ($ConsentRecord) {
+        if (!$script:consentFromLauncher) {
+            throw 'The launcher approval record is stale or does not match this installer. Reopen the launcher window and start again.'
+        }
+        return
+    }
     if ([Console]::IsInputRedirected -or ![Environment]::UserInteractive) {
         throw 'Start the Team launcher in an interactive console; redirected approval is not accepted.'
     }
@@ -217,8 +257,11 @@ function Use-SharedSupportCache([string]$Desktop, [string]$AppRoot) {
     }
 
     $names = [ordered]@{uv='uv.exe'; blender='blender-4.5.0.zip'; ffmpeg='ffmpeg-7.1.1.zip'}
+    Write-TeamEvent 'cache' '检查共享盘上的运行依赖' 0 4
+    $step = 0
     foreach ($key in $names.Keys) {
         $file = $names[$key]
+        $step++
         $temporary = $null
         try {
             $source = Get-PlainItem (Join-Path $shared $file) $false -Optional
@@ -250,6 +293,7 @@ function Use-SharedSupportCache([string]$Desktop, [string]$AppRoot) {
             }
             [IO.File]::Move($temporary, $target) # No replace on a concurrent arrival.
             Write-Host "Using verified team support file: $file (no internet download for this file)."
+            Write-TeamEvent 'cache' ("复制 " + $file) $step 4
         } catch {
             Write-Warning ("Cannot use shared $file; the official installer will handle this component: " + $_.Exception.Message)
         } finally {
@@ -293,6 +337,7 @@ function Use-SharedBodyTorchWheel([string]$Desktop, [string]$AppRoot) {
         $null = [IO.Directory]::CreateDirectory($local)
         $temporary = Join-Path $local ('.team-wheel-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         Write-Host "Copying the pinned PyTorch wheel from the team share (not from the internet): $name"
+        Write-TeamEvent 'cache' '复制 PyTorch 运行包' 4 4
         [IO.File]::Copy($source.FullName, $temporary, $false)
         if ((Get-Item -LiteralPath $temporary).Length -ne $pin.bytes -or
             (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -cne $pin.sha256.ToUpperInvariant()) {
@@ -321,6 +366,7 @@ function Install-PinnedSource {
     $zipPath = [IO.Path]::Combine($payload, $sourceName)
     $null = Get-PlainItem $zipPath $false
     Write-Host "Verifying maintainer source ($revision): $zipPath"
+    Write-TeamEvent 'check' '校验并解压程序包（约 1 分钟）' 0 0
     $zip = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     $stage = $null
     try {
@@ -507,6 +553,7 @@ try {
     catch [IO.IOException] { throw 'Another Team GVHMR Online instance may be running, or the local lock cannot be opened.' }
 
     $app = Join-Path $LocalRoot 'app'
+    Write-TeamEvent 'check' '检查本机与共享盘' 0 0
     $ownerName = '.rgbmocap-team-gvhmr-online-owner.json'
     $approvalName = '.rgbmocap-team-gvhmr-online-approved.json'
     $approval = Join-Path $app $approvalName
@@ -562,6 +609,7 @@ try {
             $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
             $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
             Write-Host "Installing the $edition runtime online (not downloading any body model)..."
+            Write-TeamEvent 'install' '官方安装器正在校验和解包' 0 0
             $code = Invoke-AppBatch 'install.cmd' $installArgs $tempDir
             if ($code -ne 0 -or !(Test-RuntimeReady)) {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
@@ -587,7 +635,10 @@ try {
                 throw "Existing model or receipt was preserved: $target. Verify it in Model Manager or move it aside yourself and retry."
             }
         }
+        $total = [math]::Max(1, $missing.Count)
+        $step = 0
         foreach ($key in $missing) {
+            $step++
             if ($key -ceq 'smplx') {
                 $file = if ($preflightBody) { $preflightBody } else { Find-AuthorizedBody }
                 if ($BodyEdition) { Confirm-BodyInput $file }
@@ -595,17 +646,20 @@ try {
                 # interrupted copy rather than treating a large partial file as ready.
                 Write-State $bodyJournal 'smplx-import-pending' (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
                 Write-Host 'Importing your authorized SMPL-X file locally...'
+                Write-TeamEvent 'models' '导入本人获准的 SMPL-X' $step $total
                 $result = Invoke-ModelCli ('import smplx "{0}"' -f $file)
                 if ($result.key -cne $key -or !(Get-PlainItem $bodyTarget $false -Optional)) { throw 'SMPL-X import was not confirmed.' }
                 Resolve-BodyImport
             } else {
                 Write-Host "Downloading public GVHMR model: $key"
+                Write-TeamEvent 'models' ("下载模型 " + $key) $step $total
                 $result = Invoke-ModelCli "download $key"
                 if ($result.key -cne $key) { throw "Download was not confirmed: $key" }
             }
         }
         if ($missing.Count -and @(Get-MissingModels).Count) { throw 'Not all five GVHMR body inputs are ready. Rerun the Team launcher.' }
         Write-State $ready 'ready'
+        Write-TeamEvent 'ready' '安装完成' $total $total
     }
     if ($PrepareOnly) { Write-Host "Team GVHMR Online is ready: $app"; exit 0 }
     Write-Host "Launching Team GVHMR Online: $app"
