@@ -218,7 +218,7 @@ function Confirm-OnlineSetup {
     Write-Host 'GVHMR: https://github.com/zju3dv/GVHMR/blob/main/LICENSE'
     Write-Host 'GVHMR checkpoints: https://github.com/zju3dv/GVHMR/blob/main/docs/INSTALL.md'
     Write-Host 'SMPL-X: https://smpl-x.is.tue.mpg.de/modellicense.html'
-    Write-Host "SMPL-X v1.1 is not downloaded here. Obtain your own authorized $bodyName from $bodySite"
+    Write-Host "SMPL-X v1.1 is not downloaded here. Obtain your own authorized $bodyName from $bodySite; it can be added after the install."
     Write-Host 'YES authorizes network setup in this local app (including retries); it does not accept any upstream terms.'
     if (!$script:consentFromLauncher -and (Test-ConsentRecord)) { $script:consentFromLauncher = $true }
     if ($ConsentRecord) {
@@ -588,6 +588,19 @@ function Get-MissingModels {
     }
 }
 
+function Find-BodyInput {
+    # The member's own file, if it has been placed already. Never prompts.
+    $inputRoots = @($LocalRoot, $offlineRoot)
+    if ($BodyEdition) { $inputRoots += $legacyOnlineRoot }
+    foreach ($root in $inputRoots) {
+        $folder = Join-Path $root 'model-inputs'
+        Confirm-DirectoryPath $folder
+        $item = Get-PlainItem (Join-Path $folder $bodyName) $false -Optional
+        if ($item) { return $item.FullName }
+    }
+    return $null
+}
+
 function Find-AuthorizedBody {
     $inputRoots = @($LocalRoot, $offlineRoot)
     if ($BodyEdition) { $inputRoots += $legacyOnlineRoot }
@@ -732,8 +745,10 @@ try {
     }
     if (!(Get-PlainItem $app $true -Optional)) {
         if ($BodyEdition) {
-            $preflightBody = Find-AuthorizedBody
-            Confirm-BodyInput $preflightBody
+            # SMPL-X is the member's own download and often comes later; check
+            # it now only if it is already in place, so a bad file fails early.
+            $preflightBody = Find-BodyInput
+            if ($preflightBody) { Confirm-BodyInput $preflightBody }
         }
         Confirm-OnlineSetup
         Install-PinnedSource
@@ -767,8 +782,8 @@ try {
                 if (Get-PlainItem $bodyTarget $false -Optional) {
                     Confirm-BodyInput $bodyTarget
                 } else {
-                    $preflightBody = Find-AuthorizedBody
-                    Confirm-BodyInput $preflightBody
+                    $preflightBody = Find-BodyInput
+                    if ($preflightBody) { Confirm-BodyInput $preflightBody }
                 }
             }
             $tempDir = Join-Path $LocalRoot 'tmp'
@@ -796,9 +811,17 @@ try {
         }
 
         $missing = @(Get-MissingModels)
-        if ($BodyEdition -and $missing -ccontains 'smplx') {
-            # If the selected file is unusable, stop before fetching four checkpoints.
-            $missing = @('smplx') + @($missing | Where-Object { $_ -cne 'smplx' })
+        $bodyPending = $false
+        if ($missing -ccontains 'smplx') {
+            # The four public models come first; SMPL-X is imported last, and
+            # only when the member has placed their own file.
+            $missing = @($missing | Where-Object { $_ -cne 'smplx' })
+            if ($preflightBody -or ($preflightBody = Find-BodyInput)) {
+                Confirm-BodyInput $preflightBody
+                $missing += 'smplx'
+            } else {
+                $bodyPending = $true
+            }
         }
         foreach ($key in $missing) {
             $target = Join-Path $app ('models/' + $models[$key])
@@ -814,7 +837,8 @@ try {
         foreach ($key in $missing) {
             $step++
             if ($key -ceq 'smplx') {
-                $file = if ($preflightBody) { $preflightBody } else { Find-AuthorizedBody }
+                $file = if ($preflightBody) { $preflightBody } else { Find-BodyInput }
+                if (!$file) { throw "SMPL-X is not in $LocalRoot\model-inputs." }
                 if ($BodyEdition) { Confirm-BodyInput $file }
                 # The pinned CLI copies SMPL-X directly to its final name. Detect an
                 # interrupted copy rather than treating a large partial file as ready.
@@ -832,6 +856,13 @@ try {
                 if ($result.key -cne $key) { throw "Download was not confirmed: $key" }
                 $doneBytes += [long]$(if ($modelBytes[$key]) { $modelBytes[$key] } else { 1MB })
             }
+        }
+        if ($bodyPending) {
+            # Everything else is installed. Not marked ready: the launcher shows
+            # the SMPL-X step and resumes from here once the file is placed.
+            Write-TeamEvent 'needs-smplx' '运行环境和 4 个公开模型已装好，只差 SMPL-X' 1 1
+            Write-Host "Everything except SMPL-X is installed. Place your own $bodyName in $LocalRoot\model-inputs and continue."
+            exit 3
         }
         if ($missing.Count -and @(Get-MissingModels).Count) { throw 'Not all five GVHMR body inputs are ready. Rerun the Team launcher.' }
         # Record the version these files came from. A resumed older install then

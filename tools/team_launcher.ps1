@@ -22,16 +22,38 @@ $gemxScript = if ($gemxRoot) { Join-Path $gemxRoot 'tools/team_gemx.ps1' } else 
 $gvhmrScript = Join-Path $share 'tools/team_start.ps1'
 $localApp = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX/app'
 $gemxReady = Join-Path $localApp '.rgbmocap-team-gemx-ready.json'
-$bodyRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
-$bodyApp = Join-Path $bodyRoot 'app'
-$bodyReady = Join-Path $bodyApp '.rgbmocap-team-gvhmr-online-ready.json'
+# Where the GVHMR body install lives. A member picks it before the first
+# install; the choice is kept in a small per-user file so every tool finds it.
+# Machines installed before this option keep using the old default.
+$locationFile = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam-location.json'
+$defaultBodyRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
+
+function Get-SavedBodyRoot {
+    try {
+        $saved = (Get-Content -LiteralPath $locationFile -Raw -Encoding UTF8 | ConvertFrom-Json).gvhmr_body
+        if ($saved -and [IO.Path]::IsPathRooted([string]$saved)) { return [string]$saved }
+    } catch { }
+    return ''
+}
+
+function Set-BodyRoot([string]$root) {
+    # Empty until the member picks a folder for the first install.
+    $script:bodyRoot = $root
+    $script:bodyApp = if ($root) { Join-Path $root 'app' } else { '' }
+    $script:bodyReady = if ($root) { Join-Path $script:bodyApp '.rgbmocap-team-gvhmr-online-ready.json' } else { '' }
+}
+
+$saved = Get-SavedBodyRoot
+if ($saved) { Set-BodyRoot $saved }
+elseif (Test-Path -LiteralPath (Join-Path $defaultBodyRoot 'app')) { Set-BodyRoot $defaultBodyRoot }
+else { Set-BodyRoot '' }
 $gemxLocal = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
 $bodyScript = Join-Path $share 'tools/team_gvhmr_body.ps1'
 $onlineScript = Join-Path $share 'tools/team_gvhmr_online.ps1'
 $cleanupScript = Join-Path $PSScriptRoot 'team_cleanup_install.ps1'
 $localRoots = @(
     @{Label = 'GEM-X（实时试用版）'; Path = $gemxLocal},
-    @{Label = 'GVHMR（身体精简版）'; Path = $bodyRoot},
+    @{Label = 'GVHMR（身体精简版）'; Path = $(if ($bodyRoot) { $bodyRoot } else { $defaultBodyRoot })},
     @{Label = 'GVHMR（旧版完整安装）'; Path = (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam')},
     @{Label = 'GVHMR（旧版联网安装）'; Path = (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR')}
 )
@@ -47,9 +69,57 @@ function Get-LongPathPolicy {
     } catch { return 0 }
 }
 
-function Get-FreeGib {
-    try { return [math]::Round([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA)).AvailableFreeSpace / 1GB, 1) }
+function Get-FreeGib([string]$path) {
+    if (!$path) { $path = if ($script:bodyRoot) { $script:bodyRoot } else { $env:LOCALAPPDATA } }
+    try { return [math]::Round([IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).AvailableFreeSpace / 1GB, 1) }
     catch { return 0 }
+}
+
+function Get-SuggestedRoot {
+    # The local fixed drive with the most free space, preferring a non-system one.
+    $system = [IO.Path]::GetPathRoot($env:SystemRoot)
+    $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' })
+    $other = @($drives | Where-Object { $_.Name -ne $system -and $_.AvailableFreeSpace -ge 40GB } | Sort-Object AvailableFreeSpace -Descending)
+    $drive = if ($other.Count) { $other[0].Name } else { $system }
+    foreach ($name in 'RGBMoCap', 'RGBMoCapTeam', 'RGBMoCap-Team') {
+        $candidate = Join-Path $drive $name
+        if (!(Test-Path -LiteralPath (Join-Path $candidate 'RGBMoCap.cmd'))) { return $candidate }
+    }
+    return (Join-Path $drive 'RGBMoCapTeam2')
+}
+
+function Test-InstallRoot([string]$root) {
+    # Returns a reason the folder cannot be used, or '' when it can.
+    if (!$root -or ![IO.Path]::IsPathRooted($root)) { return '请选择一个完整路径。' }
+    $full = [IO.Path]::GetFullPath($root).TrimEnd('\')
+    $drive = [IO.Path]::GetPathRoot($full + '\')
+    try { $info = [IO.DriveInfo]::new($drive) } catch { return '无法识别这个盘符。' }
+    if ($info.DriveType -ne 'Fixed') { return '只能装在本机硬盘上，不能装在共享盘、U 盘或网络盘。' }
+    if ($full + '\' -eq $drive) { return '不要直接装在盘的根目录，请选一个文件夹，例如 ' + (Join-Path $drive 'RGBMoCap') + '。' }
+    if ($full.Length -gt 60) { return '路径太长（安装器会生成很深的子目录），请选一个短一些的位置，例如 ' + (Join-Path $drive 'RGBMoCap') + '。' }
+    if ($full -match '[^\x20-\x7E]') { return '路径里请只用英文字母、数字和符号（部分组件不支持中文路径）。' }
+    if ($full -match '\s') { return '路径里不要有空格。' }
+    # Same rule as the installer: never inside (or containing) another RGB MoCap app.
+    for ($folder = $full; $folder -and $folder + '' -ne $drive; $folder = [IO.Path]::GetDirectoryName($folder)) {
+        if ([IO.File]::Exists((Join-Path $folder 'RGBMoCap.cmd'))) {
+            return ('这里已经是另一套 RGBMoCap（' + $folder + '），请换一个文件夹，例如 ' + (Join-Path $drive 'RGBMoCapTeam') + '。')
+        }
+    }
+    if (Test-Path -LiteralPath $full) {
+        $items = @(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue)
+        if ($items.Count -and !(Test-Path -LiteralPath (Join-Path $full 'app'))) { return '这个文件夹里已经有别的文件，请选一个空文件夹或新文件夹。' }
+    }
+    if ($info.AvailableFreeSpace -lt 40GB) {
+        return ('这个盘只剩 {0:N0} GiB，首次安装至少需要 40 GiB。' -f ($info.AvailableFreeSpace / 1GB))
+    }
+    return ''
+}
+
+function Save-BodyRoot([string]$root) {
+    $full = [IO.Path]::GetFullPath($root).TrimEnd('\')
+    $record = @{schema = 1; gvhmr_body = $full}
+    [IO.File]::WriteAllText($locationFile, (ConvertTo-Json -InputObject $record -Compress), (New-Object Text.UTF8Encoding($false)))
+    Set-BodyRoot $full
 }
 
 function Get-GpuInfo {
@@ -66,7 +136,7 @@ function Get-GpuInfo {
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="RGBMoCap 团队启动器" Height="640" Width="860"
+        Title="RGBMoCap 团队启动器" Height="700" Width="860" MinHeight="660"
         WindowStartupLocation="CenterScreen" Background="#0F1319"
         FontFamily="Microsoft YaHei UI" Foreground="#E6EDF5">
   <Grid Margin="26,22,26,20">
@@ -91,7 +161,7 @@ $xaml = @'
           <RadioButton Name="RouteGvhmr" GroupName="route" IsChecked="True" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,26,0">
               <TextBlock Text="GVHMR（推荐）" FontWeight="SemiBold"/>
-              <TextBlock Text="体积小，效果稳定；首次准备 SMPL-X 和 4 个模型" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="体积小，效果稳定；运行环境和模型自动下载" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
           <RadioButton Name="RouteGemx" GroupName="route" Foreground="#E6EDF5" FontSize="13">
@@ -130,6 +200,32 @@ $xaml = @'
                    Margin="12,0,0,0" MinWidth="40" TextAlignment="Right" VerticalAlignment="Center"/>
       </Grid>
       <TextBlock Name="StepText" Text="" FontSize="11" Foreground="#66758A" Margin="0,6,0,0"/>
+      <Border Name="LocationPanel" Background="#161C26" CornerRadius="8" Padding="12,10" Margin="0,14,0,0" Visibility="Collapsed">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="安装到" FontSize="12" Foreground="#B7C4D4" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <TextBox Name="LocationBox" Grid.Column="1" FontSize="12" Padding="6,4" Background="#0B0F14" Foreground="#E6EDF5"
+                   BorderBrush="#2B3746" VerticalContentAlignment="Center"/>
+          <Button Name="BrowseButton" Grid.Column="2" Content="浏览…" Padding="14,5" Margin="10,0,0,0"
+                  Background="#25303F" Foreground="#DCE6F2" BorderThickness="0"/>
+        </Grid>
+      </Border>
+      <Border Name="BodyPanel" Background="#161C26" CornerRadius="8" Padding="14,12" Margin="0,14,0,0" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock Text="最后一步：放入你自己的 SMPL-X 人体模型" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+          <TextBlock Name="BodySteps" FontSize="12" Foreground="#B7C4D4" TextWrapping="Wrap" Margin="0,6,0,10" LineHeight="20"/>
+          <StackPanel Orientation="Horizontal">
+            <Button Name="BodySiteButton" Content="打开 SMPL-X 官网" Padding="14,6" Margin="0,0,10,0"
+                    Background="#25303F" Foreground="#DCE6F2" BorderThickness="0"/>
+            <Button Name="BodyImportButton" Content="选择下载好的文件…" Padding="14,6"
+                    Background="#4EA1FF" Foreground="#08121F" BorderThickness="0" FontWeight="SemiBold"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
       <CheckBox Name="ConsentBox" Margin="0,14,0,0" Foreground="#B7C4D4" FontSize="12"
                 Content="我已阅读并接受 GEM-X 源码与权重的 NVIDIA Open Model License、SOMA-X 的 Apache-2.0 等条款（共享盘 gemx-payload\licenses）"/>
     </StackPanel>
@@ -182,9 +278,17 @@ $reader = New-Object Xml.XmlNodeReader ([xml]$xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
                   'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
-                  'MayaGuide','MayaSteps','PrimaryButton','PercentText','StepText') {
+                  'MayaGuide','MayaSteps','PrimaryButton','PercentText','StepText',
+                  'LocationPanel','LocationBox','BrowseButton','BodyPanel','BodySteps','BodySiteButton','BodyImportButton') {
     $window | Add-Member -MemberType NoteProperty -Name $name -Value ($window.FindName($name)) -Force
 }
+
+$window.BodySteps.Text = @'
+SMPL-X 需要每个人自己在官网注册下载（许可条款不允许团队转发），桌面端用它来生成人体动作。
+1. 点「打开 SMPL-X 官网」，注册或登录，在 Download 页下载「SMPL-X v1.1 (NPZ+PKL, 830 MB)」。
+2. 解压下载的 models_smplx_v1_1.zip，在 models\smplx 文件夹里找到 SMPLX_NEUTRAL.npz（约 100 MB）。
+3. 点「选择下载好的文件…」选它，安装会自动接着完成。
+'@
 
 # Written once; the panel is collapsed until a member opens it.
 $window.MayaSteps.Text = @'
@@ -299,6 +403,7 @@ function Update-FromLine([string]$line) {
                 Set-Progress (5 + 85 * $part) '更新桌面端程序' ([string]$e.message)
             }
             'ready'   { Set-Step 5 ''; Set-Progress 97 '安装完成' '' }
+            'needs-smplx' { Set-Step 4 ''; Set-Progress 95 '只差最后一步：SMPL-X' ([string]$e.message) }
         }
         return
     }
@@ -326,19 +431,22 @@ function Update-FromLine([string]$line) {
 function Update-Chips {
     $longPath = (Get-LongPathPolicy) -eq 1
     $gpu = Get-GpuInfo
-    $free = Get-FreeGib
+    $target = if ($window.LocationPanel.Visibility -eq 'Visible' -and $window.LocationBox.Text) { $window.LocationBox.Text } else { '' }
+    $free = Get-FreeGib $target
     $window.ChipLong.Text = if ($longPath) { '长路径支持  ✓' } else { '长路径支持  ✗' }
     $window.ChipLong.Foreground = if ($longPath) { '#5DD39E' } else { '#FF8A7A' }
     $window.ChipGpu.Text = if ($gpu) { ($gpu.Name + '  ' + $gpu.Driver) } else { '未检测到 NVIDIA 显卡' }
     $window.ChipGpu.Foreground = if ($gpu) { '#B7C4D4' } else { '#FFCF6B' }
-    $window.ChipDisk.Text = ('可用空间 ' + $free + ' GiB')
-    $window.ChipDisk.Foreground = if ($free -ge 55) { '#B7C4D4' } else { '#FFCF6B' }
+    $driveName = try { [IO.Path]::GetPathRoot($(if ($target) { $target } elseif ($script:bodyRoot) { $script:bodyRoot } else { $env:LOCALAPPDATA })).TrimEnd('\') } catch { '' }
+    $window.ChipDisk.Text = ($driveName + ' 可用 ' + $free + ' GiB')
+    $window.ChipDisk.Foreground = if ($free -ge 40) { '#B7C4D4' } else { '#FFCF6B' }
     $window.FixButton.Visibility = if ($longPath) { 'Collapsed' } else { 'Visible' }
     return @{Long = $longPath; Gpu = $gpu; Free = $free}
 }
 
 function Get-BodyAddons {
     # Which of the three optional add-ons are still enabled in the saved defaults.
+    if (!$bodyApp) { return @() }
     $config = Join-Path $bodyApp 'config/local.json'
     if (!(Test-Path -LiteralPath $config)) { return @() }
     try {
@@ -360,6 +468,7 @@ function Test-BodyUpdate {
         # Single quotes: in a double-quoted string PowerShell would expand $bodyRevision.
         $pin = [regex]::Match([IO.File]::ReadAllText($bodyScript), '(?m)^\$bodyRevision = ''([0-9a-f]{40})''')
         if (!$pin.Success) { return $false }
+        if (!$bodyReady -or !(Test-Path -LiteralPath $bodyReady)) { return $false }
         $record = Get-Content -LiteralPath $bodyReady -Raw -Encoding UTF8 | ConvertFrom-Json
         return ([string]$record.revision -cne $pin.Groups[1].Value)
     } catch { return $false }
@@ -374,14 +483,19 @@ function Get-LocalRoots {
 function Get-State {
     # Ready flags, not app folders: an interrupted install leaves the folder.
     $gemx = Test-Path -LiteralPath $gemxReady
-    $body = Test-Path -LiteralPath $bodyReady
+    $body = [bool]$bodyReady -and (Test-Path -LiteralPath $bodyReady)
     $partial = @{
         gemx = (!$gemx -and (Test-Path -LiteralPath $localApp))
-        body = (!$body -and (Test-Path -LiteralPath $bodyApp))
+        body = (!$body -and [bool]$bodyApp -and (Test-Path -LiteralPath $bodyApp))
     }
+    # Runtime and public models done, only SMPL-X left.
+    $needsBody = $partial.body -and [bool]$bodyApp -and (Test-Path -LiteralPath (Join-Path $bodyApp 'SETUP_RECEIPT.json')) -and
+        !(Test-Path -LiteralPath (Join-Path $bodyApp 'models/body_models/smplx/SMPLX_NEUTRAL.npz')) -and
+        !(Test-Path -LiteralPath (Join-Path $bodyRoot 'model-inputs/SMPLX_NEUTRAL.npz'))
+    $needsBody = [bool]$needsBody
     $legacy = @($legacyApps | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'RGBMoCap.cmd') } | Select-Object -First 1)
     $legacy = if ($legacy.Count) { $legacy[0] } else { '' }
-    return @{Gemx = $gemx; Body = $body; Partial = $partial; Legacy = $legacy}
+    return @{Gemx = $gemx; Body = $body; Partial = $partial; Legacy = $legacy; NeedsBody = $needsBody}
 }
 
 function Show-Idle([bool]$resetBar) {
@@ -403,6 +517,11 @@ function Show-Idle([bool]$resetBar) {
         $window.StageText.Text = '已安装，可以直接打开'
         $window.DetailText.Text = '装好之后展开上面的「发送到 Maya」，照着五步就能接到角色上。'
         $window.ConsentBox.Visibility = 'Collapsed'
+    } elseif ($selected -eq 'body' -and $state.NeedsBody) {
+        $window.PrimaryButton.Content = '继续安装'
+        $window.StageText.Text = '只差最后一步：SMPL-X'
+        $window.DetailText.Text = '运行环境和 4 个公开模型都已装好。按下面三步放入 SMPL-X，安装就会完成。'
+        $window.ConsentBox.Visibility = 'Collapsed'
     } elseif ($state.Partial[$selected]) {
         $window.PrimaryButton.Content = '继续安装'
         $window.StageText.Text = '上次安装没有完成'
@@ -415,7 +534,7 @@ function Show-Idle([bool]$resetBar) {
         $window.DetailText.Text = if ($selected -eq 'gemx') {
             '点「开始安装」，全部从共享盘完成，本机不需要联网。'
         } else {
-            '点「开始安装」：先选一次本人获准的 SMPL-X，勾上条款，下载和安装都在这个窗口里走。'
+            '先选好安装位置，勾上条款，点「开始安装」。运行环境和模型自动下载；SMPL-X 装完后再放，不用提前准备。'
         }
         $window.ConsentBox.Visibility = 'Visible'
     }
@@ -433,7 +552,7 @@ function Show-Idle([bool]$resetBar) {
     }
     $old = @(Get-LocalRoots)
     $window.CleanupButton.Visibility = if ($old.Count) { 'Visible' } else { 'Collapsed' }
-    $current = if ($selected -eq 'gemx') { $gemxLocal } else { $bodyRoot }
+    $current = if ($selected -eq 'gemx') { $gemxLocal } elseif ($bodyRoot) { $bodyRoot } else { $defaultBodyRoot }
     if ($selected -eq 'body' -and !$state.Body -and $state.Legacy) {
         $current = Split-Path -Parent $state.Legacy
         $window.DetailText.Text = ('这台电脑用的是旧版 GVHMR 安装，照常打开即可，不会再装一份。' +
@@ -443,26 +562,30 @@ function Show-Idle([bool]$resetBar) {
     $note = if ($selected -eq 'gemx') {
         'GEM-X 需要 Turing 或更新的 NVIDIA 显卡、R580 以上驱动；首次约 55 GiB 空间。'
     } else {
-        'GVHMR 首次需要外网下载，并准备本人获准的 SMPLX_NEUTRAL.npz；安装与模型都在本窗口内完成。'
+        'GVHMR 首次需要外网下载，约 40 GiB；SMPL-X 由你本人在官网下载，装完后再放入。'
     }
     if ($others.Count) {
         $note += (' 本机还留着 ' + (($others | ForEach-Object { $_.Label }) -join '、') +
             '，占着磁盘，可点「清理本机数据」释放。')
     }
     $window.NoteText.Text = $note
+    # Install location: only before the first GVHMR install.
+    $choose = $selected -eq 'body' -and !$installed -and !$state.Partial.body
+    $window.LocationPanel.Visibility = if ($choose) { 'Visible' } else { 'Collapsed' }
+    if ($choose -and !$window.LocationBox.Text) { $window.LocationBox.Text = Get-SuggestedRoot }
+    $window.BodyPanel.Visibility = if ($selected -eq 'body' -and $state.NeedsBody) { 'Visible' } else { 'Collapsed' }
+    # The SMPL-X steps need the room; the log has nothing to show at that point.
+    $window.LogScroll.Parent.Visibility = if ($window.BodyPanel.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }
+    $null = Update-Chips
 }
 
-function Get-BodyFile {
+function Import-BodyFile {
     # The member supplies their own authorized SMPL-X. Nothing is downloaded and
     # no upstream term is accepted here; the installer still validates the file.
-    $target = Join-Path (Join-Path $bodyRoot 'model-inputs') 'SMPLX_NEUTRAL.npz'
-    if (Test-Path -LiteralPath $target) { return $true }
-    # A resumed install may already hold the imported copy.
-    if (Test-Path -LiteralPath (Join-Path $bodyApp 'models/body_models/smplx/SMPLX_NEUTRAL.npz')) { return $true }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     try {
-        $dialog.Title = '选择本人获准的 SMPLX_NEUTRAL.npz（SMPL-X v1.1 中性模型）'
+        $dialog.Title = '选择你下载的 SMPLX_NEUTRAL.npz（在 models_smplx_v1_1.zip 解压后的 models\smplx 里）'
         $dialog.Filter = 'SMPLX_NEUTRAL.npz|SMPLX_NEUTRAL.npz'
         $dialog.CheckFileExists = $true
         if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
@@ -470,19 +593,21 @@ function Get-BodyFile {
     } finally { $dialog.Dispose() }
     $info = Get-Item -LiteralPath $source -ErrorAction SilentlyContinue
     if (!$info -or $info.Name -ine 'SMPLX_NEUTRAL.npz' -or $info.Length -lt 1000000 -or $info.Length -gt 512MB) {
-        [System.Windows.MessageBox]::Show('这个文件不像 SMPL-X 中性模型（约 100 MB 的 SMPLX_NEUTRAL.npz）。没有开始安装。', 'RGBMoCap') | Out-Null
+        [System.Windows.MessageBox]::Show('这个文件不像 SMPL-X 中性模型（约 100 MB 的 SMPLX_NEUTRAL.npz）。', 'RGBMoCap') | Out-Null
         return $false
     }
     $folder = Join-Path $bodyRoot 'model-inputs'
+    $target = Join-Path $folder 'SMPLX_NEUTRAL.npz'
     $null = [IO.Directory]::CreateDirectory($folder)
     $temporary = Join-Path $folder ('.smplx-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         [IO.File]::Copy($source, $temporary, $false)
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
         [IO.File]::Move($temporary, $target)
     } finally {
         if ([IO.File]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
     }
-    Add-Log ('已放入本人获准的 SMPL-X：' + $target)
+    Add-Log ('已放入你的 SMPL-X：' + $target)
     $script:bodyCopied = $target
     return $true
 }
@@ -560,6 +685,18 @@ function Start-Install([string]$route, [switch]$Update) {
         # A resumed install that was already approved never reads the record.
         # The log lines are already in the window and in the app's own logs.
         $succeeded = ($code -eq 0 -and (Test-Path -LiteralPath $script:readyFlag))
+        if (!$script:updating -and $code -eq 3) {
+            # Everything but SMPL-X is in place: a normal stop, not a failure.
+            foreach ($file in @($script:stampFile, $script:eventFile, $script:outFile, $script:errFile)) {
+                if ($file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            }
+            $window.FixButton.IsEnabled = $true
+            $window.CleanupButton.IsEnabled = $true
+            Show-Idle $false
+            Set-Step 4 ''
+            Set-Progress 95 '只差最后一步：SMPL-X' '运行环境和 4 个公开模型都已装好。按下面三步放入 SMPL-X，安装就会完成。'
+            return
+        }
         if ($script:updating) {
             foreach ($file in @($script:eventFile, $script:outFile, $script:errFile)) {
                 if ($file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
@@ -598,11 +735,12 @@ function Start-Install([string]$route, [switch]$Update) {
             $window.ConsentBox.Visibility = 'Visible'
             Add-Log ('完整日志：' + $script:outFile)
             $rejected = ($script:logLines | Where-Object { $_ -match 'expected neutral SMPL-X NPZ format|Select the extracted neutral' })
+            if ($rejected) { $window.BodyPanel.Visibility = 'Visible' }
             if ($rejected -and $script:bodyCopied -and (Test-Path -LiteralPath $script:bodyCopied)) {
                 # Only the copy this window made; a file the member placed by hand stays.
                 Remove-Item -LiteralPath $script:bodyCopied -Force -ErrorAction SilentlyContinue
                 $script:bodyCopied = $null
-                $window.DetailText.Text = '选的文件不是 SMPL-X v1.1 中性模型，已移除这份副本；重试时会让你重新选择。'
+                $window.DetailText.Text = '选的文件不是 SMPL-X v1.1 中性模型，已移除这份副本；请按下面的步骤重新选。'
             } elseif ($rejected) {
                 $window.DetailText.Text = ('SMPL-X 文件格式不对。换一份正确的文件放到 ' +
                     (Join-Path $bodyRoot 'model-inputs') + ' 再重试。')
@@ -886,6 +1024,30 @@ $window.DefaultsButton.Add_Click({
 })
 
 $window.CleanupButton.Add_Click({ Show-Cleanup })
+$window.BrowseButton.Add_Click({
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $dialog.Description = '选择 RGBMoCap 的安装位置（建议本机非系统盘，留出 40 GiB 以上）。会在所选文件夹里新建 RGBMoCap。'
+        $dialog.ShowNewFolderButton = $true
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $picked = $dialog.SelectedPath
+            $leaf = Split-Path -Leaf $picked
+            $window.LocationBox.Text = if ($leaf -ieq 'RGBMoCap') { $picked } else { Join-Path $picked 'RGBMoCap' }
+            $null = Update-Chips
+        }
+    } finally { $dialog.Dispose() }
+})
+$window.LocationBox.Add_LostFocus({ $null = Update-Chips })
+$window.BodySiteButton.Add_Click({ Start-Process 'https://smpl-x.is.tue.mpg.de/download.php' })
+$window.BodyImportButton.Add_Click({
+    if ($script:child -and !$script:child.HasExited) { return }
+    if (!$bodyRoot) { return }
+    if (!(Import-BodyFile)) { return }
+    $window.BodyPanel.Visibility = 'Collapsed'
+    $window.ConsentBox.IsChecked = $true
+    Start-Install 'body'
+})
 
 $window.FixButton.Add_Click({
     $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
@@ -918,7 +1080,7 @@ $window.PrimaryButton.Add_Click({
         $window.NoteText.Text = '先点右边的「开启长路径」；安装器会创建超过 260 字符的路径。'
         return
     }
-    if (!$window.ConsentBox.IsChecked) {
+    if ($window.ConsentBox.Visibility -eq 'Visible' -and !$window.ConsentBox.IsChecked) {
         $window.NoteText.Text = '请先勾选上面的条款确认。'
         return
     }
@@ -927,9 +1089,20 @@ $window.PrimaryButton.Add_Click({
             [System.Windows.MessageBox]::Show('共享盘上缺少 GVHMR 安装脚本，请联系维护者。', 'RGBMoCap') | Out-Null
             return
         }
-        if (!(Get-BodyFile)) {
-            $window.NoteText.Text = '没有选定 SMPL-X，安装没有开始。'
-            return
+        if ($state.NeedsBody) {
+            # Resume only once the member's own file is in place.
+            if (!(Import-BodyFile)) { return }
+        }
+        if ($window.LocationPanel.Visibility -eq 'Visible') {
+            $problem = Test-InstallRoot $window.LocationBox.Text
+            if ($problem) {
+                $window.NoteText.Text = $problem
+                [System.Windows.MessageBox]::Show($problem, 'RGBMoCap 安装位置') | Out-Null
+                return
+            }
+            Save-BodyRoot $window.LocationBox.Text
+            $window.LocationPanel.Visibility = 'Collapsed'
+            Add-Log ('安装位置：' + $bodyRoot)
         }
     }
     Start-Install $route
@@ -943,7 +1116,8 @@ Show-Idle $true
 if ($SelfTest) {
     $found = @('RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
                'ConsentBox','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
-               'MayaGuide','MayaSteps','PrimaryButton') |
+               'MayaGuide','MayaSteps','PrimaryButton','LocationPanel','LocationBox','BrowseButton',
+               'BodyPanel','BodySiteButton','BodyImportButton') |
         Where-Object { $window.FindName($_) }
     Write-Host ('controls=' + ($found -join ','))
     Write-Host ('longPath=' + $state.Long + ' free=' + $state.Free)

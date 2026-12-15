@@ -21,12 +21,24 @@ $ErrorActionPreference = 'Stop'
 # The launcher reads this output from a redirected file; keep it UTF-8.
 if ([Console]::IsOutputRedirected) { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) }
 
+function Get-SavedBodyRoot {
+    # Chosen in the launcher before the first install (RGBMoCapTeam-location.json).
+    try {
+        $file = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam-location.json'
+        $saved = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).gvhmr_body
+        if ($saved -and [IO.Path]::IsPathRooted([string]$saved)) { return [string]$saved }
+    } catch { }
+    return ''
+}
+
 $known = [ordered]@{
     'GEM-X（实时试用版）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
     'GVHMR（身体精简版）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
     'GVHMR（旧版完整安装）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam'
     'GVHMR（旧版联网安装）' = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamOnlineGVHMR'
 }
+$chosen = Get-SavedBodyRoot
+if ($chosen -and @($known.Values) -notcontains $chosen) { $known['GVHMR（身体精简版·自选位置）'] = $chosen }
 if (!$Root) { $Root = @($known.Values) }
 
 function Format-Size([double]$bytes) {

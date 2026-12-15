@@ -9,11 +9,26 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$AppRoot = (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody/app'),
+    [string]$AppRoot,
     [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
+function Get-SavedBodyRoot {
+    # Chosen in the launcher before the first install (RGBMoCapTeam-location.json).
+    try {
+        $file = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam-location.json'
+        $saved = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).gvhmr_body
+        if ($saved -and [IO.Path]::IsPathRooted([string]$saved)) { return [string]$saved }
+    } catch { }
+    return ''
+}
+
+if (!$AppRoot) {
+    $root = Get-SavedBodyRoot
+    if (!$root) { $root = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody' }
+    $AppRoot = Join-Path $root 'app'
+}
 Add-Type -AssemblyName System.Web.Extensions
 $config = Join-Path $AppRoot 'config/local.json'
 $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer

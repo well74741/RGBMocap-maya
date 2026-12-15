@@ -53,6 +53,11 @@ try {
     $offline = Join-Path $data 'RGBMoCapTeam'
     $online = Join-Path $data 'RGBMoCapTeamOnlineGVHMR'
     $body = Join-Path $data 'RGBMoCapTeamGVHMRBody'
+    # The launcher may have installed the body edition in a member-chosen folder.
+    try {
+        $chosen = (Get-Content -LiteralPath (Join-Path $data 'RGBMoCapTeam-location.json') -Raw -Encoding UTF8 | ConvertFrom-Json).gvhmr_body
+        if ($chosen -and [IO.Path]::IsPathRooted([string]$chosen)) { $body = [string]$chosen }
+    } catch { }
     $bodyLauncher = Join-Path $PSScriptRoot 'team_gvhmr_body.ps1'
     $payload = [IO.Path]::Combine($distribution, 'payload')
     $offlineFiles = @('release.json', 'source.zip', 'seed/offline-seed.json')
