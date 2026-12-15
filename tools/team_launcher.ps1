@@ -178,18 +178,16 @@ foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','Stag
 
 # Written once; the panel is collapsed until a member opens it.
 $window.MayaSteps.Text = @'
-第 1 步  Maya 里打开你的角色场景（建议先另存一份测试副本）。
+第 1 步  打开 Maya 和你的角色场景（建议先另存一份测试副本）。Maya 先开后开都可以。
 
-第 2 步  把共享盘 ..\RGBMoCap\RGBMoCap_Maya_Start.py 直接拖进 Maya 视口。
-         会弹出「RGBMoCap · Maya Connect」悬浮面板，把它留在打开状态；关掉就收不到动作了。
+第 2 步  桌面端载入视频，重建 3D 动作，选中要用的片段，点右侧「发送到 Maya…」。
+         Maya 里还没开接收面板时会弹出一张卡片：按住卡片拖进 Maya 的 3D 视口松开，
+         Maya 打开「RGBMoCap · Maya Connect」面板，桌面端自动接着发送。面板已经开着就直接发送。
 
-第 3 步  回到桌面端：载入视频，重建 3D 动作，选中要用的片段，点右侧「发送到 Maya…」。
-         列表里选刚才那个 Maya 窗口（多开 Maya 时看清版本和场景名）。
-
-第 4 步  Maya 面板里：把播放头放到准备写入的起始帧，选中收到的动作，点「导入所选动作」。
+第 3 步  Maya 面板里：把播放头放到准备写入的起始帧，选中收到的动作，点「导入所选动作」。
          先在视口里看简模，不合适就拖首尾裁剪。
 
-第 5 步  在视口选中角色，目标下拉选角色（或点「使用选中角色」），
+第 4 步  在视口选中角色，目标下拉选角色（或点「使用选中角色」），
          再点「应用到当前动画层…」，选 插入 / 覆盖 / 全部替换，确认后写入。
 
 说明：一次只发送一个片段；「已提交到 Maya」只代表进了队列，是否导入成功要在 Maya 里确认。
@@ -267,6 +265,10 @@ function Update-FromLine([string]$line) {
                 $share = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
                 Set-Progress (96 + 3.5 * $share) '导入模型' ([string]$e.message)
             }
+            'update'  {
+                $part = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
+                Set-Progress (5 + 90 * $part) '更新桌面端程序' ([string]$e.message)
+            }
             'ready'   { Set-Progress 100 '安装完成' '' }
         }
         return
@@ -316,6 +318,17 @@ function Get-BodyAddons {
         foreach ($key in 'htd', 'footmr', 'handflow') { if ($options[$key] -eq $true) { $enabled += $key } }
         return $enabled
     } catch { return @() }
+}
+
+function Test-BodyUpdate {
+    # True when the share pins a newer GVHMR body release than the installed one.
+    if ($script:skipUpdate) { return $false }
+    try {
+        $pin = [regex]::Match([IO.File]::ReadAllText($bodyScript), "(?m)^\$bodyRevision = '([0-9a-f]{40})'")
+        if (!$pin.Success) { return $false }
+        $record = Get-Content -LiteralPath $bodyReady -Raw -Encoding UTF8 | ConvertFrom-Json
+        return ([string]$record.revision -cne $pin.Groups[1].Value)
+    } catch { return $false }
 }
 
 function Get-LocalRoots {
@@ -373,6 +386,11 @@ function Show-Idle([bool]$resetBar) {
         $window.ConsentBox.Visibility = 'Visible'
     }
     $window.PrimaryButton.IsEnabled = $true
+    if ($selected -eq 'body' -and $state.Body -and (Test-BodyUpdate)) {
+        $window.PrimaryButton.Content = '更新并打开'
+        $window.StageText.Text = '共享盘有新版本'
+        $window.DetailText.Text = '点「更新并打开」：只替换程序文件，约 1 分钟，不重新下载运行环境和模型。'
+    }
     $addons = if ($selected -eq 'body' -and $installed) { @(Get-BodyAddons) } else { @() }
     $window.DefaultsButton.Visibility = if ($addons.Count) { 'Visible' } else { 'Collapsed' }
     if ($addons.Count) {
@@ -435,8 +453,9 @@ function Get-BodyFile {
     return $true
 }
 
-function Start-Install([string]$route) {
+function Start-Install([string]$route, [switch]$Update) {
     $script:readyFlag = if ($route -eq 'gemx') { $gemxReady } else { $bodyReady }
+    $script:updating = [bool]$Update
     # The approval record names the script that checks it; the body wrapper
     # supplies the pinned release and forwards the record to that script.
     $entry = if ($route -eq 'gemx') { $gemxScript } else { $onlineScript }
@@ -448,7 +467,8 @@ function Start-Install([string]$route) {
         accepted_at = (Get-Date).ToUniversalTime().ToString('o')
         entry_sha256 = (Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash.ToLowerInvariant()
     }
-    [IO.File]::WriteAllText($stamp, (ConvertTo-Json -InputObject $record -Compress), (New-Object Text.UTF8Encoding($false)))
+    if ($Update) { $stamp = '' }
+    else { [IO.File]::WriteAllText($stamp, (ConvertTo-Json -InputObject $record -Compress), (New-Object Text.UTF8Encoding($false))) }
     $script:stampFile = $stamp
     $script:eventFile = Join-Path $env:TEMP ('rgmocap-events-' + [guid]::NewGuid().ToString('N') + '.jsonl')
     $script:outFile = Join-Path $env:TEMP ('rgmocap-run-' + [guid]::NewGuid().ToString('N') + '.log')
@@ -461,13 +481,16 @@ function Start-Install([string]$route) {
     $window.FixButton.IsEnabled = $false
     $window.CleanupButton.IsEnabled = $false
     $window.LogBox.Text = ''
-    Set-Progress 1 '开始安装' '正在检查共享盘和本机状态'
+    if ($Update) { Set-Progress 1 '更新桌面端程序' '只替换程序文件，不重新下载运行环境和模型' }
+    else { Set-Progress 1 '开始安装' '正在检查共享盘和本机状态' }
 
     $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $launch + '"'
     if ($route -eq 'body') {
         $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $bodyRoot + '" -PrepareOnly'
     }
-    $argument += ' -ConsentRecord "' + $stamp + '" -EventLog "' + $script:eventFile + '"'
+    if ($Update) { $argument = $argument.Replace(' -PrepareOnly', ' -RefreshSource') }
+    else { $argument += ' -ConsentRecord "' + $stamp + '"' }
+    $argument += ' -EventLog "' + $script:eventFile + '"'
     $script:child = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
         -ArgumentList $argument -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $script:outFile -RedirectStandardError $script:errFile
@@ -494,6 +517,23 @@ function Start-Install([string]$route) {
         # A resumed install that was already approved never reads the record.
         # The log lines are already in the window and in the app's own logs.
         $succeeded = ($code -eq 0 -and (Test-Path -LiteralPath $script:readyFlag))
+        if ($script:updating) {
+            foreach ($file in @($script:eventFile, $script:outFile, $script:errFile)) {
+                if ($file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            }
+            $window.FixButton.IsEnabled = $true
+            $window.PrimaryButton.IsEnabled = $true
+            $window.CleanupButton.IsEnabled = $true
+            $script:skipUpdate = $true
+            if ($code -eq 0) {
+                Set-Progress 100 '已更新到最新版' '正在打开 RGBMoCap'
+                Open-Installed 'body'
+            } else {
+                Set-Progress 100 '这次没有更新' '当前版本照常可用，点「打开 RGBMoCap」先用着；原因在下面的日志里。'
+                $window.PrimaryButton.Content = '打开 RGBMoCap'
+            }
+            return
+        }
         $drop = @($script:stampFile, $script:eventFile)
         if ($succeeded) { $drop += @($script:outFile, $script:errFile) }
         foreach ($file in $drop) {
@@ -531,45 +571,58 @@ function Start-Install([string]$route) {
 
 function Start-Detached([string]$app) {
     # Run the program itself, not RGBMoCap.cmd: the batch file always owns a
-    # console window. A hidden console Python still writes its output to a log,
-    # so a failed start can be shown instead of vanishing.
+    # console window. The hidden Python still writes its output to a log, so a
+    # failed start is shown here instead of vanishing.
     $python = Join-Path $app 'runtime/python.exe'
-    if (!(Test-Path -LiteralPath $python)) {
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $app -ArgumentList '/c', 'RGBMoCap.cmd'
-        return $true
+    if (!$app -or !(Test-Path -LiteralPath $python)) {
+        Set-Progress $window.Bar.Value '程序没有打开' '这台电脑的安装不完整。'
+        Add-Log ('没有找到运行环境：' + $python)
+        Add-Log '点「清理本机数据」选「全部删除」，再回来重新安装。'
+        return $false
     }
     $logDir = Join-Path $app '.setup/logs'
     $null = [IO.Directory]::CreateDirectory($logDir)
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $out = Join-Path $logDir ('app-' + $stamp + '.log')
     $err = Join-Path $logDir ('app-' + $stamp + '.err.log')
-    $process = Start-Process -FilePath $python -WorkingDirectory $app -WindowStyle Hidden -PassThru `
-        -ArgumentList @('-I', '-X', 'utf8', '-u', '-B', 'launch_source.py') `
-        -RedirectStandardOutput $out -RedirectStandardError $err
+    Set-Progress 100 '正在打开 RGBMoCap' '第一次打开要加载模型，桌面端窗口可能要等十几秒才出现。'
+    $window.Dispatcher.Invoke([Action]{}, 'Background')
+    # Start-Process -WindowStyle Hidden would also hide the app's own main
+    # window (Qt honours the inherited SW_HIDE). Instead a cmd.exe host with
+    # CreateNoWindow owns the log redirection: the console never gets a window
+    # and the app window opens normally.
+    $command = '/d /c ""' + $python + '" -I -X utf8 -u -B launch_source.py 1>"' + $out + '" 2>"' + $err + '""'
+    $start = New-Object Diagnostics.ProcessStartInfo ((Join-Path $env:SystemRoot 'System32\cmd.exe'), $command)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $app
+    $process = [Diagnostics.Process]::Start($start)
     $null = $process.WaitForExit(2500)
     $process.Refresh()
+    if (!$process.HasExited) {
+        # The app outlives this window; drop the handle so nothing waits on it.
+        $process.Dispose()
+        return $true
+    }
     if ($process.HasExited) {
-        Write-Host ''
-        Write-Host '程序启动后立刻退出了，日志：'
+        Set-Progress $window.Bar.Value '程序没有打开' '启动后马上退出了，原因在下面的日志里。'
         $printed = $false
-        foreach ($line in (Get-Content -LiteralPath $out -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
-        foreach ($line in (Get-Content -LiteralPath $err -ErrorAction SilentlyContinue | Select-Object -Last 12)) { Write-Host $line; $printed = $true }
-        if (!$printed) { Write-Host ('（没有输出；日志：' + $out + '）') }
+        foreach ($file in @($out, $err)) {
+            foreach ($line in (Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Last 12)) {
+                Add-Log $line; $printed = $true
+            }
+        }
+        if (!$printed) { Add-Log '（程序没有输出）' }
+        Add-Log ('完整日志：' + $out)
         return $false
     }
     return $true
 }
 
 function Open-Installed([string]$route) {
-    $app = if ($route -eq 'body') { $bodyApp } else { $localApp }
-    if (Test-Path -LiteralPath (Join-Path $app 'runtime/python.exe')) {
-        # Keep the window open when the program dies at start, so its log stays readable.
-        if (!(Start-Detached $app)) { return }
-    } elseif ($route -eq 'body') {
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
-    } else {
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GEMX.cmd'
-    }
+    $app = switch ($route) { 'body' { $bodyApp } 'legacy' { (Get-State).Legacy } default { $localApp } }
+    # Keep the window open when the program dies at start, so its log stays readable.
+    if (!(Start-Detached $app)) { return }
     $window.Close()
 }
 
@@ -745,7 +798,7 @@ $window.CleanupButton.Add_Click({ Show-Cleanup })
 $window.FixButton.Add_Click({
     $reg = Join-Path $env:SystemRoot 'System32/reg.exe'
     try {
-        $null = Start-Process -FilePath $reg -Wait -PassThru -Verb RunAs -ArgumentList @(
+        $null = Start-Process -FilePath $reg -Wait -PassThru -Verb RunAs -WindowStyle Hidden -ArgumentList @(
             'add', 'HKLM\SYSTEM\CurrentControlSet\Control\FileSystem',
             '/v', 'LongPathsEnabled', '/t', 'REG_DWORD', '/d', '1', '/f')
     } catch {
@@ -758,12 +811,9 @@ $window.PrimaryButton.Add_Click({
     if ($script:child -and !$script:child.HasExited) { return }
     $route = if ($window.RouteGvhmr.IsChecked) { 'body' } else { 'gemx' }
     $state = Get-State
-    if ($route -eq 'body' -and !$state.Body -and $state.Legacy) {
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/cmd.exe') -WorkingDirectory $share -ArgumentList '/c', '启动RGBMoCap-GVHMR.cmd'
-        $window.Close()
-        return
-    }
+    if ($route -eq 'body' -and !$state.Body -and $state.Legacy) { Open-Installed 'legacy'; return }
     $installed = if ($route -eq 'gemx') { $state.Gemx } else { $state.Body }
+    if ($installed -and $route -eq 'body' -and (Test-BodyUpdate)) { Start-Install 'body' -Update; return }
     if ($installed) { Open-Installed $route; return }
     $chips = Update-Chips
     if ($route -eq 'gemx' -and !$chips.Gpu) {

@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
-      [string]$ConsentRecord, [string]$EventLog)
+      [string]$ConsentRecord, [string]$EventLog, [switch]$RefreshSource)
 
 # Set only in the team publisher's verified release copy. The Git template is
 # intentionally unconfigured; do not select trust metadata from the payload.
@@ -15,7 +15,7 @@ try {
     & (Join-Path $PSScriptRoot 'team_gvhmr_online.ps1') -DistributionRoot $DistributionRoot `
         -LocalRoot $LocalRoot -PrepareOnly:$PrepareOnly -BodyEdition `
         -ReleaseRevision $bodyRevision -ReleaseSha256 $bodySha256 `
-        -ConsentRecord $ConsentRecord -EventLog $EventLog
+        -ConsentRecord $ConsentRecord -EventLog $EventLog -RefreshSource:$RefreshSource
     exit $LASTEXITCODE
 } catch {
     [Console]::Error.WriteLine('Team GVHMR Body: ' + $_.Exception.Message)

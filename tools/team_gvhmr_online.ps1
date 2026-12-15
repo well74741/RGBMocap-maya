@@ -16,7 +16,7 @@
 [CmdletBinding()]
 param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
       [switch]$BodyEdition, [string]$ReleaseRevision, [string]$ReleaseSha256,
-      [string]$ConsentRecord, [string]$EventLog)
+      [string]$ConsentRecord, [string]$EventLog, [switch]$RefreshSource)
 $ErrorActionPreference = 'Stop'
 
 function Write-TeamEvent([string]$Phase, [string]$Message, [int]$Current = 0, [int]$Total = 0) {
@@ -386,6 +386,95 @@ function Install-PinnedSource {
     }
 }
 
+function Update-PinnedSource {
+    # Replace the program files of a finished install with the pinned release.
+    # Only allowed when the installed runtimes match the new release exactly;
+    # otherwise the member keeps the working version. Settings, models,
+    # projects, runtimes and .setup are never part of the package.
+    $readyRecord = Read-State $ready 'ready' -AllowOlder
+    if (!$readyRecord) { throw 'This install is not finished; it cannot be updated in place.' }
+    if ($readyRecord.revision -ceq $revision -and $readyRecord.source_sha256 -ceq $sourceSha) {
+        Write-Host 'Already on the pinned release.'
+        return
+    }
+    $desktop = Get-TeamDesktopRoot
+    $zipPath = [IO.Path]::Combine($desktop, 'payload', $sourceName)
+    $null = Get-PlainItem $zipPath $false
+    Write-TeamEvent 'update' '校验程序包' 0 4
+    $zip = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $stage = $null
+    $backup = $null
+    $moved = New-Object System.Collections.Generic.List[string]
+    try {
+        if ($zip.Length -gt 2GB -or (Get-FileHash -InputStream $zip -Algorithm SHA256).Hash -ine $sourceSha) {
+            throw 'The program package on the share does not match the pinned SHA-256. Nothing was changed.'
+        }
+        $zip.Position = 0
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $LocalRoot ('.u' + [Guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
+        Write-TeamEvent 'update' '解压新版本' 1 4
+        Expand-PinnedSource $zip $stage
+        $staged = Join-Path $stage 'RGBMoCap'
+        # The runtimes were built for these four files; a change needs a reinstall.
+        foreach ($rel in 'installer/runtime-lock.json', 'mocap/runtime_registry.py', 'installer/git-support-lock.json', 'installer/external-assets.json') {
+            $old = Join-Path $app $rel
+            $new = Join-Path $staged $rel
+            if (!(Test-Path -LiteralPath $old) -or (Get-FileHash -LiteralPath $old).Hash -cne (Get-FileHash -LiteralPath $new).Hash) {
+                throw "This release changes the runtime ($rel). Keep using the installed version, or reinstall it from the launcher."
+            }
+        }
+        Write-TeamEvent 'update' '替换程序文件' 2 4
+        $backup = Join-Path $LocalRoot ('.b' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        # Directory.Move only moves folders; single files need File.Move.
+        $move = {
+            param([string]$From, [string]$To)
+            if ([IO.Directory]::Exists($From)) { [IO.Directory]::Move($From, $To) } else { [IO.File]::Move($From, $To) }
+        }
+        $script:moveEntry = $move
+        $null = [IO.Directory]::CreateDirectory($backup)
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($staged)) {
+            $name = [IO.Path]::GetFileName($entry)
+            if ($name -like '.rgbmocap-team*') { continue }
+            $current = Join-Path $app $name
+            if ([IO.Directory]::Exists($current) -or [IO.File]::Exists($current)) {
+                $null = Get-PlainItem $current ([IO.Directory]::Exists($current))
+                & $move $current (Join-Path $backup $name)
+            }
+            $moved.Add($name)
+            & $move $entry $current
+        }
+        # Write-State never overwrites; move the old records aside first. They
+        # are restored with everything else if writing the new ones fails.
+        foreach ($pair in @(@($ready, 'ready'), @((Join-Path $app $ownerName), 'owner'), @($approval, 'network-approved'))) {
+            $name = [IO.Path]::GetFileName($pair[0])
+            [IO.File]::Move($pair[0], (Join-Path $backup $name))
+            $moved.Add($name)
+            Write-State $pair[0] $pair[1]
+        }
+        Write-TeamEvent 'update' '完成' 4 4
+        Write-Host "Updated the program files to $revision."
+    } catch {
+        # Put back what was replaced, newest first, and keep the old version usable.
+        for ($index = $moved.Count - 1; $index -ge 0; $index--) {
+            $name = $moved[$index]
+            $current = Join-Path $app $name
+            $saved = if ($backup) { Join-Path $backup $name } else { '' }
+            try {
+                if ([IO.Directory]::Exists($current)) { [IO.Directory]::Delete($current, $true) }
+                elseif ([IO.File]::Exists($current)) { [IO.File]::Delete($current) }
+                if ($saved -and ([IO.Directory]::Exists($saved) -or [IO.File]::Exists($saved))) { & $script:moveEntry $saved $current }
+            } catch { Write-Warning ('Could not restore ' + $name + ': ' + $_.Exception.Message) }
+        }
+        throw
+    } finally {
+        $zip.Dispose()
+        foreach ($folder in @($stage, $backup)) {
+            if ($folder -and [IO.Directory]::Exists($folder)) {
+                try { [IO.Directory]::Delete($folder, $true) } catch { Write-Warning ('Leftover folder: ' + $folder) }
+            }
+        }
+    }
+}
+
 function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture, [string]$TempDir) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $start.WorkingDirectory = $app
@@ -474,11 +563,35 @@ function Find-AuthorizedBody {
             if ($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) {
                 $path = $dialog.FileName
                 if ([IO.Path]::GetFileName($path) -ine $bodyName) { throw "Select the extracted $bodyName from $bodySite" }
-                return (Get-PlainItem $path $false).FullName
+                $picked = (Get-PlainItem $path $false).FullName
+                Confirm-BodyInput $picked
+                return (Save-BodyInput $picked)
             }
         } finally { $dialog.Dispose() }
     }
     throw "SMPL-X was not imported. Put your authorized file at $LocalRoot\model-inputs\$bodyName and retry. Official download: $bodySite"
+}
+
+function Save-BodyInput([string]$Path) {
+    # Keep the member's own file next to this install so a resumed setup reuses
+    # it. A local copy for this user only; nothing is published or shared.
+    $folder = Join-Path $LocalRoot 'model-inputs'
+    Confirm-DirectoryPath $folder
+    $target = Join-Path $folder $bodyName
+    if (Get-PlainItem $target $false -Optional) { return $target }
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $temporary = Join-Path $folder ('.smplx-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Path, $temporary, $false)
+        [IO.File]::Move($temporary, $target)
+    } catch {
+        Write-Warning ('Could not keep a copy of the selected SMPL-X; a retry will ask again: ' + $_.Exception.Message)
+        return $Path
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+    Write-Host "Saved your SMPL-X selection for this install: $target"
+    return $target
 }
 
 function Confirm-BodyInput([string]$Path) {
@@ -560,6 +673,15 @@ try {
     $ready = Join-Path $app '.rgbmocap-team-gvhmr-online-ready.json'
     $python = Join-Path $app 'runtime/python.exe'
     $preflightBody = $null
+    if ($RefreshSource) {
+        if (!(Get-PlainItem $app $true -Optional)) { throw 'Nothing is installed here to update.' }
+        if (!(Read-State (Join-Path $app $ownerName) 'owner' -AllowOlder)) {
+            throw "Not a Team GVHMR Online-managed app: $app. Existing files were preserved."
+        }
+        Write-TeamEvent 'update' '检查已安装版本' 0 4
+        Update-PinnedSource
+        exit 0
+    }
     if (!(Get-PlainItem $app $true -Optional)) {
         if ($BodyEdition) {
             $preflightBody = Find-AuthorizedBody
@@ -568,7 +690,8 @@ try {
         Confirm-OnlineSetup
         Install-PinnedSource
     }
-    if (!(Read-State (Join-Path $app $ownerName) 'owner' -AllowOlder)) {
+    $ownerRecord = Read-State (Join-Path $app $ownerName) 'owner' -AllowOlder
+    if (!$ownerRecord) {
         throw "Not a Team GVHMR Online-managed app: $app. Existing files were preserved."
     }
     $approved = Read-State $approval 'network-approved' -AllowOlder
@@ -658,7 +781,9 @@ try {
             }
         }
         if ($missing.Count -and @(Get-MissingModels).Count) { throw 'Not all five GVHMR body inputs are ready. Rerun the Team launcher.' }
-        Write-State $ready 'ready'
+        # Record the version these files came from. A resumed older install then
+        # still reads as older, so the launcher offers the in-place update.
+        & { $revision = $ownerRecord.revision; $sourceSha = $ownerRecord.source_sha256; Write-State $ready 'ready' }
         Write-TeamEvent 'ready' '安装完成' $total $total
     }
     if ($PrepareOnly) { Write-Host "Team GVHMR Online is ready: $app"; exit 0 }

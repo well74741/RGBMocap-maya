@@ -14,8 +14,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QProcess, QThread, Qt
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QProgressDialog
+from PySide6.QtCore import QEvent, QMimeData, QObject, QProcess, QThread, QTimer, QUrl, Qt
+from PySide6.QtGui import QDrag
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
+                               QMessageBox, QProgressDialog, QPushButton, QVBoxLayout)
 
 from maya_tools import connect_queue
 
@@ -93,7 +95,122 @@ def _busy(window):
             getattr(window, 'contact_saving', False))
 
 
+DROP_ENTRY = Path(__file__).resolve().parents[1] / 'maya_tools' / 'rgbmocap_drop_connect.py'
+
+
+class _DragCard(QFrame):
+    """A card that drags the Maya drop entry as a real file, like Explorer does."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('mayaDragCard')
+        self.setCursor(Qt.OpenHandCursor)
+        self.setMinimumHeight(118)
+        self.setStyleSheet(
+            '#mayaDragCard { background: #1B2533; border: 2px dashed #4EA1FF; border-radius: 12px; }'
+            '#mayaDragCard QLabel { background: transparent; border: none; }')
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        icon = QLabel('⇲')
+        icon.setStyleSheet('font-size: 40px; color: #4EA1FF;')
+        layout.addWidget(icon)
+        text = QLabel('<b style="font-size:15px;color:#FFFFFF">按住这张卡片，拖到 Maya 的 3D 视口里松开</b>'
+                      '<br><span style="color:#9FB0C5">Maya 会打开「RGBMoCap · Maya Connect」接收面板</span>')
+        text.setWordWrap(True)
+        layout.addWidget(text, 1)
+        self._press = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press = event.position().toPoint()
+            self.setCursor(Qt.ClosedHandCursor)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._press = None
+        self.setCursor(Qt.OpenHandCursor)
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press is None or not (event.buttons() & Qt.LeftButton):
+            return
+        if (event.position().toPoint() - self._press).manhattanLength() < QApplication.startDragDistance():
+            return
+        self._press = None
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(str(DROP_ENTRY))])
+        drag = QDrag(self)
+        drag.setMimeData(data)
+        drag.setPixmap(self.grab().scaledToWidth(260, Qt.SmoothTransformation))
+        drag.exec(Qt.CopyAction)
+        self.setCursor(Qt.OpenHandCursor)
+
+
+class _OpenReceiverDialog(QDialog):
+    """Shown only when no Maya receiver is running; closes itself when one appears."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows = []
+        self.setWindowTitle('发送到 Maya')
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        title = QLabel('<b style="font-size:16px">先在 Maya 里打开接收面板</b>')
+        layout.addWidget(title)
+        hint = QLabel('Maya 已经开着就行。把下面的卡片拖进要导入动作的那个 Maya 窗口；'
+                      '面板一打开，这里会自动继续发送。')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.card = _DragCard(self)
+        layout.addWidget(self.card)
+        self.status = QLabel('正在等待 Maya 接收面板…')
+        self.status.setStyleSheet('color: #7F8EA3;')
+        layout.addWidget(self.status)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton('取消')
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        layout.addLayout(buttons)
+        if not DROP_ENTRY.is_file():
+            self.card.setEnabled(False)
+            self.status.setText('缺少 maya_tools/rgbmocap_drop_connect.py，无法拖入。'
+                                '可以把共享盘 RGBMoCap_Maya_Start.py 拖进 Maya 代替。')
+        self.timer = QTimer(self)
+        self.timer.setInterval(700)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+
+    def poll(self):
+        try:
+            rows = connect_queue.list_receivers()
+        except Exception as error:
+            self.status.setText('读取本机接收队列失败：' + str(error))
+            return
+        if rows:
+            self.rows = rows
+            self.timer.stop()
+            self.accept()
+
+
+def _wait_for_receiver(window):
+    """Return live receivers, guiding the user to open one when there is none."""
+    rows = connect_queue.list_receivers()
+    if rows:
+        return rows
+    dialog = _OpenReceiverDialog(window)
+    accepted = dialog.exec() == QDialog.Accepted
+    rows = dialog.rows if accepted else []
+    dialog.deleteLater()
+    return rows
+
+
 def _choose_receiver(window, rows):
+    if len(rows) == 1:
+        # One open Maya receiver: no extra question.
+        return rows[0]
     labels = [f"{row['label']} | 实例 {row['id']} | 场景：{row['scene'] or '未保存场景'}" for row in rows]
     text, accepted = QInputDialog.getItem(
         window, '发送到 Maya', '选择正在运行的 Maya 接收器（实例 ID 与场景）', labels, 0, False)
@@ -286,9 +403,10 @@ class MayaConnectWorkspace:
         self._maya_connect_operation = True
         try:
             selection = _selection(self)
-            rows = connect_queue.list_receivers()
+            rows = _wait_for_receiver(self)
             if not rows:
-                raise ValueError('没有正在接收的 Maya 实例。请在 Maya 中打开 Maya Connect 接收器。')
+                self.status.setText('已取消发送到 Maya。')
+                return
             receiver = _choose_receiver(self, rows)
             if receiver is None:
                 self.status.setText('已取消发送到 Maya。')
