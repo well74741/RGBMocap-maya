@@ -475,6 +475,77 @@ function Update-PinnedSource {
     }
 }
 
+function Use-PrebuiltRuntime([string]$Desktop, [string]$AppRoot) {
+    # A verified package of runtime/ + runtime_gui/ built from an approved
+    # install. Extracting and verifying replaces downloading and pip-installing.
+    # The package only carries files the installer's own verifier checks, and
+    # the member's app source tree is left untouched.
+    $zipPath = [IO.Path]::Combine($Desktop, 'payload', 'body-runtime.zip')
+    $source = Get-PlainItem $zipPath $false -Optional
+    if (!$source) { return $false }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Write-TeamEvent 'install' '读取预构建运行时' 0 4
+    $work = Join-Path $AppRoot ('.setup/runtime-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $null = [IO.Directory]::CreateDirectory($work)
+    try {
+        $archive = [IO.Compression.ZipFile]::OpenRead($source.FullName)
+        try {
+            if ($archive.Entries.Count -gt 60000) { throw 'Prebuilt runtime package has too many entries.' }
+            Write-TeamEvent 'install' ('解压预构建运行时（{0:N2} GB）' -f ($source.Length / 1GB)) 1 4
+            $prefix = 'RGBMoCap/'
+            foreach ($entry in $archive.Entries) {
+                $name = $entry.FullName
+                if (!$name.StartsWith($prefix, [StringComparison]::Ordinal)) { throw 'Unexpected entry in the runtime package.' }
+                $relative = $name.Substring($prefix.Length)
+                if (!$relative) { continue }
+                foreach ($part in $relative.Split('/')) {
+                    if (!$part -or $part -match '[\\<>:"|?*\x00-\x1f]|[. ]$') { throw 'Unsafe path in the runtime package.' }
+                }
+                if ($relative -match '^(runtime|runtime_gui|SETUP_RECEIPT\.json|installer/runtime-lock\.json|installer/git-support-lock\.json|installer/external-assets\.json|mocap/runtime_registry\.py|\.setup/runtime-verification|\.setup/git-runtime-state\.json)(/|$)') {
+                    $target = [IO.Path]::GetFullPath((Join-Path $work $relative))
+                    if (!(Test-Inside $target $work)) { throw 'Runtime package path escapes its folder.' }
+                    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+                }
+            }
+        } finally { $archive.Dispose() }
+        # The app's startup check compares these four files with its state file.
+        $state = Get-Content -LiteralPath (Join-Path $work '.setup/git-runtime-state.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($pair in @(@('lock_sha256', 'installer/runtime-lock.json'), @('registry_sha256', 'mocap/runtime_registry.py'),
+                            @('support_sha256', 'installer/git-support-lock.json'), @('assets_sha256', 'installer/external-assets.json'))) {
+            $file = Join-Path $AppRoot $pair[1]
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne ([string]$state.($pair[0])).ToUpperInvariant()) {
+                Write-Host 'The app sources on the share do not match this runtime package; using the installer.'
+                return $false
+            }
+        }
+        Write-TeamEvent 'install' '校验预构建运行时' 3 4
+        foreach ($name in 'runtime', 'runtime_gui') {
+            $staged = Join-Path $work $name
+            $live = Join-Path $AppRoot $name
+            if (Get-PlainItem $live $true -Optional) { throw "An existing runtime was preserved: $live" }
+            [IO.Directory]::Move($staged, $live)
+        }
+        Copy-Item -LiteralPath (Join-Path $work 'SETUP_RECEIPT.json') -Destination (Join-Path $AppRoot 'SETUP_RECEIPT.json')
+        $verify = Join-Path $work '.setup/runtime-verification'
+        if (Test-Path -LiteralPath $verify) {
+            $null = [IO.Directory]::CreateDirectory((Join-Path $AppRoot '.setup'))
+            [IO.Directory]::Move($verify, (Join-Path $AppRoot '.setup/runtime-verification'))
+        }
+        $stateLive = Join-Path $AppRoot '.setup/git-runtime-state.json'
+        if (!(Test-Path -LiteralPath $stateLive)) {
+            Copy-Item -LiteralPath (Join-Path $work '.setup/git-runtime-state.json') -Destination $stateLive
+        }
+        Write-TeamEvent 'install' '预构建运行时已就位' 4 4
+        Write-Host 'Used the prebuilt team runtime; no packages were installed.'
+        return $true
+    } finally {
+        if ([IO.Directory]::Exists($work)) {
+            try { [IO.Directory]::Delete($work, $true) } catch { Write-Warning ('Leftover folder: ' + $work) }
+        }
+    }
+}
+
 function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture, [string]$TempDir) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $start.WorkingDirectory = $app
@@ -790,13 +861,19 @@ try {
             $null = Get-PlainItem $tempDir $true -Optional
             $null = [IO.Directory]::CreateDirectory($tempDir)
             $desktop = Get-TeamDesktopRoot
-            Use-SharedSupportCache $desktop $app
-            if ($BodyEdition) { Use-SharedBodyTorchWheel $desktop $app }
-            $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
-            $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
-            Write-Host "Installing the $edition runtime online (not downloading any body model)..."
-            Write-TeamEvent 'install' '下载并安装运行环境（官方安装器）' 0 0
-            $code = Invoke-AppBatch 'install.cmd' $installArgs $tempDir
+            $prebuilt = $BodyEdition -and (Use-PrebuiltRuntime $desktop $app)
+            if (!$prebuilt) {
+                Write-Host 'No usable prebuilt runtime; using the official installer (downloads and may install Blender).'
+                Use-SharedSupportCache $desktop $app
+                if ($BodyEdition) { Use-SharedBodyTorchWheel $desktop $app }
+                $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
+                $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
+                Write-Host "Installing the $edition runtime online (not downloading any body model)..."
+                Write-TeamEvent 'install' '下载并安装运行环境（官方安装器）' 0 0
+                $code = Invoke-AppBatch 'install.cmd' $installArgs $tempDir
+            } else {
+                $code = 0
+            }
             if ($code -ne 0 -or !(Test-RuntimeReady)) {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
             }
