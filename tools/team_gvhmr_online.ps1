@@ -19,7 +19,7 @@ param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly,
       [string]$ConsentRecord, [string]$EventLog, [switch]$RefreshSource)
 $ErrorActionPreference = 'Stop'
 
-function Write-TeamEvent([string]$Phase, [string]$Message, [int]$Current = 0, [int]$Total = 0) {
+function Write-TeamEvent([string]$Phase, [string]$Message, [long]$Current = 0, [long]$Total = 0) {
     # Optional machine-readable progress for the Team launcher window. The
     # console transcript above stays the authoritative record of this run.
     if (!$EventLog) { return }
@@ -516,6 +516,54 @@ function Test-RuntimeReady {
     return $complete
 }
 
+$modelBytes = @{yolo = 136867539; gvhmr = 163508011; hmr2 = 2709494041; vitpose = 2549075546}
+
+function Invoke-ModelDownload([string]$Key, [int]$Step, [int]$Total, [long]$DoneBytes, [long]$AllBytes) {
+    # Same command as Invoke-ModelCli, but stderr is read line by line so each
+    # byte-progress event from the downloader reaches the launcher as it happens.
+    $null = Get-PlainItem (Join-Path $app 'cli_boot.py') $false
+    $start = [Diagnostics.ProcessStartInfo]::new($python, "-I -X utf8 -u -B cli_boot.py models download $Key --json")
+    $start.WorkingDirectory = $app
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $start.EnvironmentVariables.Remove('ERRORLEVEL')
+    $start.EnvironmentVariables['RGB_MOCAP_PROGRESS_EVENTS'] = '1'
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $label = $Key.ToUpperInvariant()
+        $last = [DateTime]::MinValue
+        while ($null -ne ($line = $process.StandardError.ReadLine())) {
+            if (!$line.StartsWith('@@MOCAP@@')) { if ($line.Trim()) { Write-Host $line }; continue }
+            try { $event = $line.Substring(9) | ConvertFrom-Json } catch { continue }
+            $current = [long]$event.current
+            $size = [long]$event.total
+            if ($size -le 0) { $size = [long]$modelBytes[$Key] }
+            if ($size -le 0) { continue }
+            $now = [DateTime]::UtcNow
+            if (($now - $last).TotalMilliseconds -lt 400 -and $current -lt $size) { continue }
+            $last = $now
+            $amount = if ($size -ge 1GB) { '{0:N2} / {1:N2} GB' -f ($current / 1GB), ($size / 1GB) }
+                      else { '{0:N0} / {1:N0} MB' -f ($current / 1MB), ($size / 1MB) }
+            $message = '下载模型 {0}（{1}/{2}）· {3}' -f $label, $Step, $Total, $amount
+            Write-TeamEvent 'models' $message ($DoneBytes + [math]::Min($current, $size)) $AllBytes
+        }
+        $process.WaitForExit()
+        $output = $stdout.Result
+        $exit = $process.ExitCode
+    } finally { $process.Dispose() }
+    try { $result = $output | ConvertFrom-Json } catch { $result = $null }
+    if ($exit -ne 0 -or $result.schema_version -ne 1 -or !$result.ok) {
+        $detail = if ($result.error) { $result.error } else { "invalid result (exit $exit)" }
+        throw "Model CLI failed: $detail"
+    }
+    return $result
+}
+
 function Invoke-ModelCli([string]$Arguments) {
     $null = Get-PlainItem (Join-Path $app 'cli_boot.py') $false
     $run = Invoke-AppProcess $python "-I -X utf8 -u -B cli_boot.py models $Arguments --json" -Capture
@@ -732,7 +780,7 @@ try {
             $installArgs = if ($BodyEdition) { '--verify-all --profile gvhmr-body' } else { '--verify-all' }
             $edition = if ($BodyEdition) { 'GVHMR body' } else { 'original base' }
             Write-Host "Installing the $edition runtime online (not downloading any body model)..."
-            Write-TeamEvent 'install' '官方安装器正在校验和解包' 0 0
+            Write-TeamEvent 'install' '下载并安装运行环境（官方安装器）' 0 0
             $code = Invoke-AppBatch 'install.cmd' $installArgs $tempDir
             if ($code -ne 0 -or !(Test-RuntimeReady)) {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
@@ -760,6 +808,9 @@ try {
         }
         $total = [math]::Max(1, $missing.Count)
         $step = 0
+        $allBytes = [long]0
+        foreach ($key in $missing) { $allBytes += [long]$(if ($modelBytes[$key]) { $modelBytes[$key] } else { 1MB }) }
+        $doneBytes = [long]0
         foreach ($key in $missing) {
             $step++
             if ($key -ceq 'smplx') {
@@ -769,15 +820,17 @@ try {
                 # interrupted copy rather than treating a large partial file as ready.
                 Write-State $bodyJournal 'smplx-import-pending' (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
                 Write-Host 'Importing your authorized SMPL-X file locally...'
-                Write-TeamEvent 'models' '导入本人获准的 SMPL-X' $step $total
+                Write-TeamEvent 'models' ('导入本人获准的 SMPL-X（{0}/{1}）' -f $step, $total) $doneBytes $allBytes
                 $result = Invoke-ModelCli ('import smplx "{0}"' -f $file)
                 if ($result.key -cne $key -or !(Get-PlainItem $bodyTarget $false -Optional)) { throw 'SMPL-X import was not confirmed.' }
                 Resolve-BodyImport
+                $doneBytes += 1MB
             } else {
                 Write-Host "Downloading public GVHMR model: $key"
-                Write-TeamEvent 'models' ("下载模型 " + $key) $step $total
-                $result = Invoke-ModelCli "download $key"
+                Write-TeamEvent 'models' ('下载模型 {0}（{1}/{2}）' -f $key.ToUpperInvariant(), $step, $total) $doneBytes $allBytes
+                $result = Invoke-ModelDownload $key $step $total $doneBytes $allBytes
                 if ($result.key -cne $key) { throw "Download was not confirmed: $key" }
+                $doneBytes += [long]$(if ($modelBytes[$key]) { $modelBytes[$key] } else { 1MB })
             }
         }
         if ($missing.Count -and @(Get-MissingModels).Count) { throw 'Not all five GVHMR body inputs are ready. Rerun the Team launcher.' }

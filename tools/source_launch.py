@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 
 
 def configure(root):
@@ -25,3 +26,15 @@ def verify(root):
                 raise ValueError('Installed dependencies do not match this source version.')
     except (OSError, KeyError, ValueError) as error:
         raise RuntimeError('Run install.cmd before launching: ' + str(error)) from None
+
+
+def startup_stage(stage):
+    """Tell the team launcher how far startup got. No-op unless it asked."""
+    path = os.environ.get('RGB_MOCAP_STARTUP_PROGRESS')
+    if not path:
+        return
+    try:
+        with open(path, 'a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'stage': stage, 'time': time.time()}) + chr(10))
+    except OSError:
+        pass

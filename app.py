@@ -28,6 +28,8 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("toyxyz.RGBMoCap")
         except (AttributeError, OSError):
             pass
+    from tools.source_launch import startup_stage
+    startup_stage('qt')
     from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QIcon, QSurfaceFormat
     from PySide6.QtCore import QLibraryInfo, QTimer, QTranslator
@@ -45,11 +47,13 @@ def main():
         app.installTranslator(translator)
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "rgbmocap-icon.png")))
     configure_application(app, *load_appearance())
+    startup_stage('window')
     window = MainWindow(args.video)
     window.bone_overlay.setChecked(args.smoke_bone_overlay=='on' if args.smoke_bone_overlay else args.smoke_render_mode!='raw')
     if args.project:
         window.load_project(args.project)
     window.show()
+    QTimer.singleShot(0, lambda: startup_stage('shown'))
     if args.smoke_camera_distance is not None:
         window.motion_view.auto_fit = False
         window.motion_view.distance = max(0.4, min(80, args.smoke_camera_distance))

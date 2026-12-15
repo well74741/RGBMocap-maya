@@ -119,7 +119,17 @@ $xaml = @'
     <StackPanel Grid.Row="3" Margin="0,18,0,0">
       <TextBlock Name="StageText" Text="准备中" FontSize="15" FontWeight="SemiBold"/>
       <TextBlock Name="DetailText" Text="" FontSize="12" Foreground="#7F8EA3" Margin="0,3,0,10" TextTrimming="CharacterEllipsis"/>
-      <ProgressBar Name="Bar" Height="10" Minimum="0" Maximum="100" Value="0" Background="#232E3D" Foreground="#4EA1FF" BorderThickness="0"/>
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <ProgressBar Name="Bar" Grid.Column="0" Height="10" Minimum="0" Maximum="100" Value="0"
+                     Background="#232E3D" Foreground="#4EA1FF" BorderThickness="0" VerticalAlignment="Center"/>
+        <TextBlock Name="PercentText" Grid.Column="1" Text="" FontSize="12" Foreground="#B7C4D4"
+                   Margin="12,0,0,0" MinWidth="40" TextAlignment="Right" VerticalAlignment="Center"/>
+      </Grid>
+      <TextBlock Name="StepText" Text="" FontSize="11" Foreground="#66758A" Margin="0,6,0,0"/>
       <CheckBox Name="ConsentBox" Margin="0,14,0,0" Foreground="#B7C4D4" FontSize="12"
                 Content="我已阅读并接受 GEM-X 源码与权重的 NVIDIA Open Model License、SOMA-X 的 Apache-2.0 等条款（共享盘 gemx-payload\licenses）"/>
     </StackPanel>
@@ -172,7 +182,7 @@ $reader = New-Object Xml.XmlNodeReader ([xml]$xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
                   'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
-                  'MayaGuide','MayaSteps','PrimaryButton') {
+                  'MayaGuide','MayaSteps','PrimaryButton','PercentText','StepText') {
     $window | Add-Member -MemberType NoteProperty -Name $name -Value ($window.FindName($name)) -Force
 }
 
@@ -231,9 +241,28 @@ function Read-New($path, [ref]$offset) {
 }
 
 function Set-Progress([double]$value, [string]$stage, [string]$detail) {
-    $window.Bar.Value = [math]::Max(0, [math]::Min(100, $value))
+    $value = [math]::Max(0, [math]::Min(100, $value))
+    # Within one run the bar only moves forward; a repeated event never jumps it back.
+    if ($script:running -and $value -lt $window.Bar.Value) { $value = $window.Bar.Value }
+    $window.Bar.Value = $value
+    $window.PercentText.Text = if ($value -gt 0) { ('{0:N0}%' -f $value) } else { '' }
     if ($stage) { $window.StageText.Text = $stage }
     if ($null -ne $detail) { $window.DetailText.Text = $detail }
+}
+
+function Set-Step([int]$index, [string]$name) {
+    # The member sees where they are in the whole flow, not only the bar.
+    $steps = if ($script:updating) { @('检查', '校验程序包', '替换程序文件', '打开') }
+             else { @('检查', '复制共享依赖', '下载运行环境', '安装运行环境', '下载模型', '打开') }
+    $parts = for ($i = 0; $i -lt $steps.Count; $i++) {
+        if ($i -lt $index) { '✓ ' + $steps[$i] } elseif ($i -eq $index) { '● ' + $steps[$i] } else { '○ ' + $steps[$i] }
+    }
+    $window.StepText.Text = ($parts -join '   ')
+}
+
+function Format-Bytes([double]$bytes) {
+    if ($bytes -ge 1GB) { return ('{0:N2} GB' -f ($bytes / 1GB)) }
+    return ('{0:N0} MB' -f ($bytes / 1MB))
 }
 
 function Get-PhaseStage([string]$phase) {
@@ -253,23 +282,23 @@ function Update-FromLine([string]$line) {
         try { $e = $line.Substring(8) | ConvertFrom-Json } catch { return }
         $phase = [string]$e.phase
         $script:stage = $phase
+        $part = if ([double]$e.total -gt 0) { [math]::Min(1.0, [double]$e.current / [double]$e.total) } else { 0 }
         switch ($phase) {
-            'check'   { Set-Progress 2 (Get-PhaseStage $phase) ([string]$e.message) }
-            'cache'   {
-                $share = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
-                Set-Progress (2 + 26 * $share) '从共享盘复制运行依赖' ([string]$e.message)
+            'check'   {
+                Set-Step 0 ''
+                $title = if ($script:updating) { '更新桌面端程序' } else { '检查共享盘和本机' }
+                Set-Progress 2 $title ([string]$e.message)
             }
-            'install' { Set-Progress 30 (Get-PhaseStage $phase) '官方安装器正在校验并解包' }
-            'engine'  { Set-Progress 93 (Get-PhaseStage $phase) '' }
-            'models'  {
-                $share = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
-                Set-Progress (96 + 3.5 * $share) '导入模型' ([string]$e.message)
-            }
+            'cache'   { Set-Step 1 ''; Set-Progress (3 + 7 * $part) '从共享盘复制依赖' ([string]$e.message) }
+            'install' { Set-Step 2 ''; Set-Progress 10 '下载运行环境' ([string]$e.message) }
+            'engine'  { Set-Progress 93 '准备 GEM-X 引擎' '' }
+            'models'  { Set-Step 4 ''; Set-Progress (62 + 35 * $part) '下载模型' ([string]$e.message) }
             'update'  {
-                $part = if ([double]$e.total -gt 0) { [double]$e.current / [double]$e.total } else { 0 }
-                Set-Progress (5 + 90 * $part) '更新桌面端程序' ([string]$e.message)
+                $index = if ($part -ge 1) { 3 } elseif ($part -ge .5) { 2 } elseif ($part -gt 0) { 1 } else { 0 }
+                Set-Step $index ''
+                Set-Progress (5 + 85 * $part) '更新桌面端程序' ([string]$e.message)
             }
-            'ready'   { Set-Progress 100 '安装完成' '' }
+            'ready'   { Set-Step 5 ''; Set-Progress 97 '安装完成' '' }
         }
         return
     }
@@ -278,14 +307,18 @@ function Update-FromLine([string]$line) {
         $phase = [string]$e.phase
         $current = [double]$e.current
         $total = [double]$e.total
-        $share = if ($total -gt 0) { [math]::Min(1, $current / $total) } else { 0 }
+        $part = if ($total -gt 0) { [math]::Min(1.0, $current / $total) } else { 0 }
         switch ($phase) {
-            'python'   { Set-Progress 31 '准备私有 Python' ([string]$e.message) }
-            'download' { Set-Progress (33 + 27 * $share) '校验安装包' ([string]$e.message) }
-            'install'  { Set-Progress (60 + 32 * $share) '安装运行环境' ([string]$e.message) }
-            'verify'   { Set-Progress (60 + 32 * $share) '校验运行环境' ([string]$e.message) }
-            'commit'   { Set-Progress 92 '写入运行环境' ([string]$e.message) }
-            default    { if ($e.message) { Set-Progress $window.Bar.Value (Get-PhaseStage $script:stage) ([string]$e.message) } }
+            'python'   { Set-Step 2 ''; Set-Progress 10 '准备私有 Python' ([string]$e.message) }
+            'download' {
+                Set-Step 2 ''
+                $detail = if ($total -gt 0) { '已下载 ' + (Format-Bytes $current) + ' / ' + (Format-Bytes $total) } else { [string]$e.message }
+                Set-Progress (10 + 35 * $part) '下载运行环境' $detail
+            }
+            'install'  { Set-Step 3 ''; Set-Progress (45 + 17 * $part) '安装运行环境' ([string]$e.message) }
+            'verify'   { Set-Step 3 ''; Set-Progress (45 + 17 * $part) '校验运行环境' ([string]$e.message) }
+            'commit'   { Set-Step 3 ''; Set-Progress 62 '写入运行环境' ([string]$e.message) }
+            default    { if ($e.message) { Set-Progress $window.Bar.Value $window.StageText.Text ([string]$e.message) } }
         }
     }
 }
@@ -324,7 +357,8 @@ function Test-BodyUpdate {
     # True when the share pins a newer GVHMR body release than the installed one.
     if ($script:skipUpdate) { return $false }
     try {
-        $pin = [regex]::Match([IO.File]::ReadAllText($bodyScript), "(?m)^\$bodyRevision = '([0-9a-f]{40})'")
+        # Single quotes: in a double-quoted string PowerShell would expand $bodyRevision.
+        $pin = [regex]::Match([IO.File]::ReadAllText($bodyScript), '(?m)^\$bodyRevision = ''([0-9a-f]{40})''')
         if (!$pin.Success) { return $false }
         $record = Get-Content -LiteralPath $bodyReady -Raw -Encoding UTF8 | ConvertFrom-Json
         return ([string]$record.revision -cne $pin.Groups[1].Value)
@@ -456,6 +490,11 @@ function Get-BodyFile {
 function Start-Install([string]$route, [switch]$Update) {
     $script:readyFlag = if ($route -eq 'gemx') { $gemxReady } else { $bodyReady }
     $script:updating = [bool]$Update
+    $script:running = $true
+    $window.Bar.Value = 0
+    $window.ConsentBox.Visibility = 'Collapsed'
+    $window.PrimaryButton.Content = if ($Update) { '正在更新…' } else { '正在安装…' }
+    Set-Step 0 ''
     # The approval record names the script that checks it; the body wrapper
     # supplies the pinned release and forwards the record to that script.
     $entry = if ($route -eq 'gemx') { $gemxScript } else { $onlineScript }
@@ -494,6 +533,9 @@ function Start-Install([string]$route, [switch]$Update) {
     $script:child = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
         -ArgumentList $argument -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $script:outFile -RedirectStandardError $script:errFile
+    # Touch the handle now: Start-Process -PassThru only keeps the exit code
+    # readable after exit if the process handle was opened while it ran.
+    $null = $script:child.Handle
 
     $script:timer = New-Object Windows.Threading.DispatcherTimer
     $script:timer.Interval = [TimeSpan]::FromMilliseconds(300)
@@ -513,6 +555,7 @@ function Start-Install([string]$route, [switch]$Update) {
         $script:child.Refresh()
         if (!$script:child.HasExited) { return }
         $script:timer.Stop()
+        $script:running = $false
         $code = $script:child.ExitCode
         # A resumed install that was already approved never reads the record.
         # The log lines are already in the window and in the app's own logs.
@@ -571,8 +614,8 @@ function Start-Install([string]$route, [switch]$Update) {
 
 function Start-Detached([string]$app) {
     # Run the program itself, not RGBMoCap.cmd: the batch file always owns a
-    # console window. The hidden Python still writes its output to a log, so a
-    # failed start is shown here instead of vanishing.
+    # console window. A windowless cmd host owns the log redirection, so the
+    # app window shows normally and its output still lands in a log.
     $python = Join-Path $app 'runtime/python.exe'
     if (!$app -or !(Test-Path -LiteralPath $python)) {
         Set-Progress $window.Bar.Value '程序没有打开' '这台电脑的安装不完整。'
@@ -585,45 +628,94 @@ function Start-Detached([string]$app) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $out = Join-Path $logDir ('app-' + $stamp + '.log')
     $err = Join-Path $logDir ('app-' + $stamp + '.err.log')
-    Set-Progress 100 '正在打开 RGBMoCap' '第一次打开要加载模型，桌面端窗口可能要等十几秒才出现。'
-    $window.Dispatcher.Invoke([Action]{}, 'Background')
-    # Start-Process -WindowStyle Hidden would also hide the app's own main
-    # window (Qt honours the inherited SW_HIDE). Instead a cmd.exe host with
-    # CreateNoWindow owns the log redirection: the console never gets a window
-    # and the app window opens normally.
+    $progress = Join-Path $logDir ('startup-' + $stamp + '.jsonl')
     $command = '/d /c ""' + $python + '" -I -X utf8 -u -B launch_source.py 1>"' + $out + '" 2>"' + $err + '""'
     $start = New-Object Diagnostics.ProcessStartInfo ((Join-Path $env:SystemRoot 'System32\cmd.exe'), $command)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.WorkingDirectory = $app
-    $process = [Diagnostics.Process]::Start($start)
-    $null = $process.WaitForExit(2500)
-    $process.Refresh()
-    if (!$process.HasExited) {
-        # The app outlives this window; drop the handle so nothing waits on it.
-        $process.Dispose()
-        return $true
+    $start.EnvironmentVariables['RGB_MOCAP_STARTUP_PROGRESS'] = $progress
+    $script:openStarted = Get-Date
+    $script:openApp = $app
+    $script:openOut = $out
+    $script:openErr = $err
+    $script:openProgress = $progress
+    $script:openOffset = 0
+    $script:openShown = $false
+    $script:updating = $false
+    $script:running = $true
+    $window.Bar.Value = 0
+    Set-Step 5 ''
+    Set-Progress 5 '正在打开 RGBMoCap' '启动程序'
+    $window.PrimaryButton.IsEnabled = $false
+    $script:openProcess = [Diagnostics.Process]::Start($start)
+    $script:openTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:openTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $script:openTimer.Add_Tick({ Update-OpenProgress })
+    $script:openTimer.Start()
+    return $true
+}
+
+function Update-OpenProgress {
+    # Startup stages written by the app (tools/source_launch.py, app.py). The
+    # window closes once the desktop window is actually on screen.
+    $chunk = Read-New $script:openProgress ([ref]$script:openOffset)
+    foreach ($line in ($chunk -split "`r?`n")) {
+        if (!$line) { continue }
+        try { $e = $line | ConvertFrom-Json } catch { continue }
+        switch ([string]$e.stage) {
+            'verify'  { Set-Progress 15 '正在打开 RGBMoCap' '校验运行环境' }
+            'runtime' { Set-Progress 30 '正在打开 RGBMoCap' '加载运行环境' }
+            'qt'      { Set-Progress 50 '正在打开 RGBMoCap' '加载界面组件' }
+            'window'  { Set-Progress 75 '正在打开 RGBMoCap' '创建主窗口' }
+            'shown'   { $script:openShown = $true; Set-Progress 100 'RGBMoCap 已打开' '桌面端窗口已经出现，这个窗口马上关闭。' }
+        }
     }
-    if ($process.HasExited) {
-        Set-Progress $window.Bar.Value '程序没有打开' '启动后马上退出了，原因在下面的日志里。'
+    $elapsed = ((Get-Date) - $script:openStarted).TotalSeconds
+    # Between signals, creep forward so a slow first start never looks frozen.
+    if (!$script:openShown -and $window.Bar.Value -lt 95) {
+        Set-Progress ([math]::Min(95, $window.Bar.Value + 0.15)) $window.StageText.Text $window.DetailText.Text
+    }
+    $script:openProcess.Refresh()
+    if ($script:openProcess.HasExited -and !$script:openShown) {
+        $script:openTimer.Stop()
+        $script:running = $false
+        $window.PrimaryButton.IsEnabled = $true
+        Set-Progress $window.Bar.Value '程序没有打开' '启动后退出了，原因在下面的日志里。'
         $printed = $false
-        foreach ($file in @($out, $err)) {
-            foreach ($line in (Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Last 12)) {
-                Add-Log $line; $printed = $true
+        foreach ($file in @($script:openOut, $script:openErr)) {
+            foreach ($text in (Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Last 12)) {
+                Add-Log $text; $printed = $true
             }
         }
         if (!$printed) { Add-Log '（程序没有输出）' }
-        Add-Log ('完整日志：' + $out)
-        return $false
+        Add-Log ('完整日志：' + $script:openOut)
+        return
     }
-    return $true
+    if ($script:openShown -and $elapsed -gt 0) {
+        $script:openTimer.Stop()
+        $script:running = $false
+        $script:openProcess.Dispose()
+        Remove-Item -LiteralPath $script:openProgress -Force -ErrorAction SilentlyContinue
+        $closer = New-Object Windows.Threading.DispatcherTimer
+        $closer.Interval = [TimeSpan]::FromMilliseconds(900)
+        $closer.Add_Tick({ $this.Stop(); $window.Close() })
+        $closer.Start()
+        return
+    }
+    if (!$script:openShown -and $elapsed -gt 180) {
+        # The app is still running; it may just be slow. Leave it, and say so.
+        $script:openTimer.Stop()
+        $script:running = $false
+        $window.PrimaryButton.IsEnabled = $true
+        Set-Progress 95 '桌面端还在加载' '已经等了 3 分钟。程序仍在运行，窗口应该很快出现；可以关掉这个启动器。'
+    }
 }
 
 function Open-Installed([string]$route) {
     $app = switch ($route) { 'body' { $bodyApp } 'legacy' { (Get-State).Legacy } default { $localApp } }
-    # Keep the window open when the program dies at start, so its log stays readable.
-    if (!(Start-Detached $app)) { return }
-    $window.Close()
+    # The window stays up with progress until the desktop window appears.
+    $null = Start-Detached $app
 }
 
 function Show-Cleanup {

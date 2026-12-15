@@ -100,6 +100,13 @@ def run_process(command, stage, env, report, resource_safety):
                     events.append(event)
                 if kind in {'failed', 'blocked'}:
                     failure = event.get('message') or kind
+                if kind == 'progress' and os.environ.get('RGB_MOCAP_PROGRESS_EVENTS') == '1':
+                    # Machine-readable byte progress for the team launcher's
+                    # progress bar; plain CLI output is unchanged without it.
+                    report(EVENT_PREFIX + json.dumps(dict(
+                        type='progress', current=event.get('current', 0), total=event.get('total', 0),
+                        unit=event.get('unit', ''), message=event.get('message', '')), ensure_ascii=False))
+                    continue
                 if event.get('message'):
                     report(str(event['message']))
             code = process.wait(timeout=10)
