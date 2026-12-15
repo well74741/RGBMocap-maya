@@ -82,11 +82,18 @@ function Remove-Tree([string]$path, [string]$label, [ref]$freed) {
 }
 
 function Get-Plan([string]$appRoot, [string]$level) {
+    # Everything the installers keep only for a reinstall or repair. The app
+    # runs from runtime*, models and the source tree, never from these.
     $setupPlan = @(
         @{Rel = '.setup/downloads'; Label = '依赖包缓存'},
         @{Rel = '.setup/bootstrap-git/support-downloads'; Label = '媒体工具原始包'},
+        @{Rel = '.setup/bootstrap-git/wheels'; Label = '引导安装包'},
         @{Rel = '.setup/uv-cache'; Label = 'uv 缓存'},
-        @{Rel = '.setup/tmp'; Label = '安装临时目录'}
+        @{Rel = '.setup/python'; Label = '安装器专用 Python'},
+        @{Rel = '.setup/staging'; Label = '安装中转区'},
+        @{Rel = '.setup/tmp'; Label = '安装临时目录'},
+        @{Rel = '.setup/runtime-verification'; Label = '安装校验记录'},
+        @{Rel = '.setup/logs'; Label = '安装日志'}
     )
     $plan = @()
     if ($level -eq 'C') { return $plan }
@@ -170,6 +177,17 @@ foreach ($target in $targets) {
         foreach ($item in (Get-Plan $target.App $Level)) { Remove-Tree (Join-Path $target.App $item.Rel) $item.Label $ref }
         $tmp = Join-Path $target.Root 'tmp'
         Remove-Tree $tmp '临时目录' ([ref]$freed)
+        foreach ($left in @(Get-ChildItem -LiteralPath $target.Root -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^\.[sub][0-9a-f]{8}$' })) {
+            Remove-Tree $left.FullName ('中断留下的临时目录 ' + $left.Name) ([ref]$freed)
+        }
+        # Downloads that never finished.
+        foreach ($part in @(Get-ChildItem -LiteralPath (Join-Path $target.App 'models') -Recurse -File -Force -Filter '*.part' -ErrorAction SilentlyContinue)) {
+            $size = $part.Length
+            Remove-Item -LiteralPath $part.FullName -Force
+            $freed += $size
+            Write-Host ('  已删除 未下载完的模型 {0}' -f $part.Name)
+        }
     }
     Write-Host ('  释放 {0}' -f (Format-Size $freed))
 }

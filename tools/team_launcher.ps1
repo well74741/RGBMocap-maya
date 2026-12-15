@@ -568,7 +568,9 @@ function Show-Idle([bool]$resetBar) {
         $note += (' 本机还留着 ' + (($others | ForEach-Object { $_.Label }) -join '、') +
             '，占着磁盘，可点「清理本机数据」释放。')
     }
-    $window.NoteText.Text = $note
+    if (!$installed -and $state.Partial[$selected]) {
+        $window.NoteText.Text = $window.NoteText.Text + ' 想重新完整下载：先「清理本机数据 → 只清下载缓存」，再点「继续安装」。'
+    }
     # Install location: only before the first GVHMR install.
     $choose = $selected -eq 'body' -and !$installed -and !$state.Partial.body
     $window.LocationPanel.Visibility = if ($choose) { 'Visible' } else { 'Collapsed' }
@@ -895,7 +897,7 @@ function Show-Cleanup {
     </Border>
     <StackPanel Grid.Row="3" Margin="0,14,0,0">
       <RadioButton Name="CleanA" GroupName="level" IsChecked="True" Foreground="#DCE6F2" FontSize="12"
-                   Content="只清下载缓存：安装照常能用，一般能腾出最多空间"/>
+                   Content="只清下载缓存：安装器留下的包、临时文件、校验记录和日志全清，程序照常能用"/>
       <RadioButton Name="CleanB" GroupName="level" Foreground="#DCE6F2" FontSize="12" Margin="0,7,0,0"
                    Content="清缓存和模型：程序还能打开，下次用到时重新导入或下载模型"/>
       <RadioButton Name="CleanC" GroupName="level" Foreground="#DCE6F2" FontSize="12" Margin="0,7,0,0"
