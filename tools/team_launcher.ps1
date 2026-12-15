@@ -260,6 +260,8 @@ $xaml = @'
       </Grid.ColumnDefinitions>
       <TextBlock Name="NoteText" Grid.Column="0" FontSize="11" Foreground="#66758A" VerticalAlignment="Center" TextWrapping="Wrap"/>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Name="CleanCacheButton" Content="清理安装缓存" Padding="16,9" Margin="0,0,10,0"
+                Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
         <Button Name="CleanupButton" Content="清理本机数据…" Padding="16,9" Margin="0,0,10,0"
                 Background="#25303F" Foreground="#DCE6F2" BorderThickness="0" Visibility="Collapsed"/>
         <Button Name="DefaultsButton" Content="关闭缺失的增强项" Padding="16,9" Margin="0,0,10,0"
@@ -278,7 +280,7 @@ $reader = New-Object Xml.XmlNodeReader ([xml]$xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'RouteGemx','RouteGvhmr','ChipLong','ChipGpu','ChipDisk','StageText','DetailText','Bar',
                   'ConsentBox','LogScroll','LogBox','NoteText','FixButton','DefaultsButton','CleanupButton',
-                  'MayaGuide','MayaSteps','PrimaryButton','PercentText','StepText',
+                  'MayaGuide','MayaSteps','PrimaryButton','PercentText','StepText','CleanCacheButton',
                   'LocationPanel','LocationBox','BrowseButton','BodyPanel','BodySteps','BodySiteButton','BodyImportButton') {
     $window | Add-Member -MemberType NoteProperty -Name $name -Value ($window.FindName($name)) -Force
 }
@@ -480,6 +482,26 @@ function Get-LocalRoots {
     return @($localRoots | Where-Object { Test-Path -LiteralPath (Join-Path $_.Path 'app') })
 }
 
+function Get-InstallCache {
+    # The folders level A cleanup removes; the app does not read them at run time.
+    $root = switch ($true) {
+        { $script:bodyRoot } { $script:bodyRoot; break }
+        { (Get-State).Legacy } { Split-Path -Parent (Get-State).Legacy; break }
+        default { '' }
+    }
+    if (!$root) { return $null }
+    $app = Join-Path $root 'app'
+    $paths = @('.setup/downloads', '.setup/bootstrap-git/support-downloads', '.setup/bootstrap-git/wheels',
+               '.setup/uv-cache', '.setup/python', '.setup/staging', '.setup/tmp', '.setup/runtime-verification', '.setup/logs') |
+        ForEach-Object { Join-Path $app $_ }
+    $files = @($paths | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+        Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue
+    })
+    $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+    if (!$bytes) { return $null }
+    return @{Root = $root; Bytes = [double]$bytes}
+}
+
 function Get-State {
     # Ready flags, not app folders: an interrupted install leaves the folder.
     $gemx = Test-Path -LiteralPath $gemxReady
@@ -552,6 +574,11 @@ function Show-Idle([bool]$resetBar) {
     }
     $old = @(Get-LocalRoots)
     $window.CleanupButton.Visibility = if ($old.Count) { 'Visible' } else { 'Collapsed' }
+    $cache = if ($selected -eq 'body' -and ($state.Body -or $state.Legacy)) { Get-InstallCache } else { $null }
+    $window.CleanCacheButton.Visibility = if ($cache) { 'Visible' } else { 'Collapsed' }
+    if ($cache) {
+        $window.CleanCacheButton.Content = ('清理安装缓存（{0:N1} GB）' -f ($cache.Bytes / 1GB))
+    }
     $current = if ($selected -eq 'gemx') { $gemxLocal } elseif ($bodyRoot) { $bodyRoot } else { $defaultBodyRoot }
     if ($selected -eq 'body' -and !$state.Body -and $state.Legacy) {
         $current = Split-Path -Parent $state.Legacy
@@ -1025,6 +1052,27 @@ $window.DefaultsButton.Add_Click({
     Show-Idle $false
 })
 
+$window.CleanCacheButton.Add_Click({
+    if ($script:child -and !$script:child.HasExited) { return }
+    $cache = Get-InstallCache
+    if (!$cache) { $window.CleanCacheButton.Visibility = 'Collapsed'; return }
+    $message = ('删除这台机器上安装器留下的缓存（约 {0:N1} GB）？`n`n' -f ($cache.Bytes / 1GB)) +
+        '程序、模型、设置和工程都不动，装好之后照常能开。' + "`n" +
+        '代价：以后重装或修复时要重新下载一次。'
+    if ([System.Windows.MessageBox]::Show($message, '清理安装缓存', 'OKCancel', 'Question') -ne 'OK') { return }
+    $before = $cache.Bytes
+    try {
+        $out = & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
+            -NoLogo -NoProfile -ExecutionPolicy Bypass -File $cleanupScript -Level A -Yes -Root $cache.Root 2>&1
+        foreach ($line in @($out)) { Add-Log ([string]$line) }
+    } catch {
+        Add-Log ('清理失败：' + $_.Exception.Message)
+    }
+    $after = Get-InstallCache
+    $freed = $before - [double]$(if ($after) { $after.Bytes } else { 0 })
+    $window.NoteText.Text = ('已释放 {0:N1} GB 安装缓存；程序照常可用。' -f ($freed / 1GB))
+    Show-Idle $false
+})
 $window.CleanupButton.Add_Click({ Show-Cleanup })
 $window.BrowseButton.Add_Click({
     Add-Type -AssemblyName System.Windows.Forms

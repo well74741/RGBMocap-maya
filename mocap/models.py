@@ -401,24 +401,50 @@ def _receive_model(model, part, progress):
 
     key = model.key
     source = model.url
-    def receive(response):
+    def receive(response, offset=0):
         import time
-        try:total=int(getattr(response,'headers',{}).get('Content-Length',0))
-        except (TypeError,ValueError):total=0
-        current=0;last=time.monotonic()
-        if progress:progress('progress',current=0,total=total,message='Downloading '+model.name,unit='B')
-        with part.open('wb') as output:
+        try:remaining=int(getattr(response,'headers',{}).get('Content-Length',0))
+        except (TypeError,ValueError):remaining=0
+        total=remaining+offset
+        current=offset;last=time.monotonic()
+        if progress:progress('progress',current=current,total=total,message='Downloading '+model.name,unit='B')
+        # 'ab' continues a file left by an earlier attempt or run.
+        with part.open('ab' if offset else 'wb') as output:
             for chunk in response.iter_content(8*1024*1024):
                 output.write(chunk);current+=len(chunk)
                 now=time.monotonic()
-                if progress and (now-last>=.25 or current==total):
+                if progress and (now-last>=.25 or current>=total):
                     progress('progress',current=current,total=total,message='Downloading '+model.name,unit='B');last=now
+
+    def fetch(url):
+        # Continue a partial file with a Range request; a server that ignores it
+        # returns 200 and the download restarts from zero instead of corrupting.
+        offset=part.stat().st_size if part.is_file() else 0
+        headers={'Range':'bytes=%d-'%offset} if offset else {}
+        response=requests.get(url, stream=True, timeout=(30, 120), headers=headers)
+        if offset and response.status_code==206:
+            return response, offset
+        if offset:
+            response.close()
+            return requests.get(url, stream=True, timeout=(30, 120)), 0
+        return response, 0
+
+    def fetch_with_retry(url):
+        import time
+        for attempt in range(3):
+            try:
+                response, offset = fetch(url)
+                response.raise_for_status()
+                return response, offset
+            except (requests.RequestException, OSError):
+                if attempt == 2: raise
+                time.sleep(2*(attempt+1))
     try:
         if model.download_url:
             source = model.download_url
-            with requests.get(source, stream=True, timeout=(30, 120)) as response:
-                response.raise_for_status()
-                receive(response)
+            response, offset = fetch_with_retry(source)
+            with response:
+                receive(response, offset)
             result = str(part)
         else:
             options = {'timeout': (15, 45)} if key == CAMCALIB_KEY else {}
@@ -440,9 +466,9 @@ def _receive_model(model, part, progress):
         # The existing checkpoint SHA-256 is still mandatory below.
         source = (YOLO_PUBLIC_RELEASE if key == 'yolo' else
                   "https://huggingface.co/camenduru/GVHMR/resolve/main/" + model.relative.replace("=", "%3D"))
-        with requests.get(source, stream=True, timeout=(30, 120)) as response:
-            response.raise_for_status()
-            receive(response)
+        response, offset = fetch_with_retry(source)
+        with response:
+            receive(response, offset)
         result = str(part)
     if result is None or not part.is_file() or part.stat().st_size < model.minimum_bytes:
         raise RuntimeError(f"Model download did not complete: {model.name}")
