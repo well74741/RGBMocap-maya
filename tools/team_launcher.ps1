@@ -472,7 +472,11 @@ function Test-BodyUpdate {
         if (!$pin.Success) { return $false }
         if (!$bodyReady -or !(Test-Path -LiteralPath $bodyReady)) { return $false }
         $record = Get-Content -LiteralPath $bodyReady -Raw -Encoding UTF8 | ConvertFrom-Json
-        return ([string]$record.revision -cne $pin.Groups[1].Value)
+        if ([string]$record.revision -cne $pin.Groups[1].Value) { return $true }
+        # An install from the first prebuilt release lacks Blender/FFmpeg, which
+        # sending to Maya needs; the update step adds them.
+        return !((Test-Path -LiteralPath (Join-Path $bodyApp 'runtime_character/blender.exe')) -and
+                 (Test-Path -LiteralPath (Join-Path $bodyApp 'tools/bin/ffmpeg.exe')))
     } catch { return $false }
 }
 

@@ -546,6 +546,30 @@ function Use-PrebuiltRuntime([string]$Desktop, [string]$AppRoot) {
     }
 }
 
+function Install-SupportComponents([string]$Desktop) {
+    # Blender (Maya-compatible FBX), FFmpeg/ffprobe and the motion-correction
+    # module, from the exact pinned archives. Taken from the team share when it
+    # carries them, downloaded otherwise. Never replaces a present component.
+    $tool = Join-Path $app 'tools/team_support.py'
+    $null = Get-PlainItem $tool $false
+    $sources = @(
+        [IO.Path]::Combine($Desktop, 'payload', 'support-cache'),
+        [IO.Path]::Combine($Desktop, 'GEM-X-试用', 'gemx-payload', 'runtime-cache', 'support')
+    ) | Where-Object { Test-Path -LiteralPath $_ }
+    $arguments = '-I -X utf8 -B "' + $tool + '" "' + $app + '"'
+    foreach ($source in $sources) { $arguments += ' "' + $source + '"' }
+    $run = Invoke-AppProcess $python $arguments -Capture
+    foreach ($line in ($run.Out -split "`r?`n")) {
+        if ($line.StartsWith('@@TEAM@@')) {
+            try {
+                $event = $line.Substring(8) | ConvertFrom-Json
+                Write-TeamEvent 'support' ([string]$event.message) ([long]$event.current) ([long]$event.total)
+            } catch { }
+        } elseif ($line.Trim()) { Write-Host $line }
+    }
+    if ($run.Code -ne 0) { throw "Blender and video tools did not install (exit $($run.Code))." }
+}
+
 function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture, [string]$TempDir) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $start.WorkingDirectory = $app
@@ -812,6 +836,7 @@ try {
         }
         Write-TeamEvent 'update' '检查已安装版本' 0 4
         Update-PinnedSource
+        Install-SupportComponents (Get-TeamDesktopRoot)
         exit 0
     }
     if (!(Get-PlainItem $app $true -Optional)) {
@@ -878,6 +903,9 @@ try {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
             }
         }
+        # A prebuilt runtime carries no Blender or FFmpeg; an older prebuilt
+        # install may also lack them. Both are needed to send motion to Maya.
+        Install-SupportComponents (Get-TeamDesktopRoot)
         $defaultTool = 'tools/prime_offline_body.py'
         $null = Get-PlainItem (Join-Path $app $defaultTool) $false
         $config = Join-Path $app 'config'
