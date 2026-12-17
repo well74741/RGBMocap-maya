@@ -39,6 +39,12 @@ $known = [ordered]@{
 }
 $chosen = Get-SavedBodyRoot
 if ($chosen -and @($known.Values) -notcontains $chosen) { $known['GVHMR（身体精简版·自选位置）'] = $chosen }
+try {
+    $chosenGemx = (Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam-location.json') -Raw -Encoding UTF8 | ConvertFrom-Json).gemx
+    if ($chosenGemx -and [IO.Path]::IsPathRooted([string]$chosenGemx) -and @($known.Values) -notcontains [string]$chosenGemx) {
+        $known['GEM-X（身体精简版·自选位置）'] = [string]$chosenGemx
+    }
+} catch { }
 if (!$Root) { $Root = @($known.Values) }
 
 function Format-Size([double]$bytes) {

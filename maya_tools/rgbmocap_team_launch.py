@@ -37,15 +37,15 @@ def desktop_launcher(share=None):
     return os.path.join(os.path.dirname(share or share_root()), 'RGBMoCap-Desktop', u'启动RGBMoCap.exe')
 
 
-def _chosen_root(base):
+def _chosen_roots(base):
     # Chosen in the desktop launcher before the first install.
     try:
         import io, json
         with io.open(os.path.join(base, 'RGBMoCapTeam-location.json'), 'r', encoding='utf-8') as stream:
-            value = json.load(stream).get('gvhmr_body')
-        return _text(value) if value else ''
+            value = json.load(stream)
+        return dict((key, _text(value.get(key) or '')) for key in ('gvhmr_body', 'gemx'))
     except (IOError, OSError, ValueError, AttributeError):
-        return ''
+        return {}
 
 
 def desktop_installed():
@@ -53,9 +53,11 @@ def desktop_installed():
     if not base:
         return False
     base = _text(base)
-    chosen = _chosen_root(base)
-    if chosen and os.path.isfile(os.path.join(chosen, 'app', DESKTOP_APPS[0][1])):
-        return True
+    chosen = _chosen_roots(base)
+    for key, (folder, ready) in zip(('gvhmr_body', 'gemx'), DESKTOP_APPS):
+        root = chosen.get(key)
+        if root and os.path.isfile(os.path.join(root, 'app', ready)):
+            return True
     return any(os.path.isfile(os.path.join(base, folder, 'app', ready)) for folder, ready in DESKTOP_APPS)
 
 

@@ -20,21 +20,30 @@ $gemxRoot = @(Get-ChildItem -LiteralPath $share -Directory -Filter 'GEM-X-*' | S
 if ($gemxRoot) { $gemxRoot = $gemxRoot[0].FullName } else { $gemxRoot = '' }
 $gemxScript = if ($gemxRoot) { Join-Path $gemxRoot 'tools/team_gemx.ps1' } else { '' }
 $gvhmrScript = Join-Path $share 'tools/team_start.ps1'
-$localApp = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX/app'
-$gemxReady = Join-Path $localApp '.rgbmocap-team-gemx-ready.json'
 # Where the GVHMR body install lives. A member picks it before the first
 # install; the choice is kept in a small per-user file so every tool finds it.
 # Machines installed before this option keep using the old default.
 $locationFile = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeam-location.json'
 $defaultBodyRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGVHMRBody'
+$defaultGemxRoot = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
 
-function Get-SavedBodyRoot {
+function Get-SavedRoot([string]$key) {
+    # A folder the member picked before a first install: gvhmr_body or gemx.
     try {
-        $saved = (Get-Content -LiteralPath $locationFile -Raw -Encoding UTF8 | ConvertFrom-Json).gvhmr_body
+        $saved = (Get-Content -LiteralPath $locationFile -Raw -Encoding UTF8 | ConvertFrom-Json).$key
         if ($saved -and [IO.Path]::IsPathRooted([string]$saved)) { return [string]$saved }
     } catch { }
     return ''
 }
+
+function Get-SavedBodyRoot { return (Get-SavedRoot 'gvhmr_body') }
+
+function Set-GemxRoot([string]$root) {
+    $script:gemxLocal = if ($root) { $root } else { $defaultGemxRoot }
+    $script:localApp = Join-Path $gemxLocal 'app'
+    $script:gemxReady = Join-Path $localApp '.rgbmocap-team-gemx-ready.json'
+}
+Set-GemxRoot (Get-SavedRoot 'gemx')
 
 function Set-BodyRoot([string]$root) {
     # Empty until the member picks a folder for the first install.
@@ -47,7 +56,6 @@ $saved = Get-SavedBodyRoot
 if ($saved) { Set-BodyRoot $saved }
 elseif (Test-Path -LiteralPath (Join-Path $defaultBodyRoot 'app')) { Set-BodyRoot $defaultBodyRoot }
 else { Set-BodyRoot '' }
-$gemxLocal = Join-Path $env:LOCALAPPDATA 'RGBMoCapTeamGEMX'
 $bodyScript = Join-Path $share 'tools/team_gvhmr_body.ps1'
 $onlineScript = Join-Path $share 'tools/team_gvhmr_online.ps1'
 $cleanupScript = Join-Path $PSScriptRoot 'team_cleanup_install.ps1'
@@ -88,7 +96,7 @@ function Get-SuggestedRoot {
     return (Join-Path $drive 'RGBMoCapTeam2')
 }
 
-function Test-InstallRoot([string]$root) {
+function Test-InstallRoot([string]$root, [int]$needGib = 40) {
     # Returns a reason the folder cannot be used, or '' when it can.
     if (!$root -or ![IO.Path]::IsPathRooted($root)) { return '请选择一个完整路径。' }
     $full = [IO.Path]::GetFullPath($root).TrimEnd('\')
@@ -109,17 +117,31 @@ function Test-InstallRoot([string]$root) {
         $items = @(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue)
         if ($items.Count -and !(Test-Path -LiteralPath (Join-Path $full 'app'))) { return '这个文件夹里已经有别的文件，请选一个空文件夹或新文件夹。' }
     }
-    if ($info.AvailableFreeSpace -lt 40GB) {
-        return ('这个盘只剩 {0:N0} GiB，首次安装至少需要 40 GiB。' -f ($info.AvailableFreeSpace / 1GB))
+    if ($info.AvailableFreeSpace -lt $needGib * 1GB) {
+        return ('这个盘只剩 {0:N0} GiB，首次安装至少需要 {1} GiB。' -f ($info.AvailableFreeSpace / 1GB), $needGib)
     }
     return ''
 }
 
-function Save-BodyRoot([string]$root) {
+function Save-LocationRoot([string]$key, [string]$root) {
     $full = [IO.Path]::GetFullPath($root).TrimEnd('\')
-    $record = @{schema = 1; gvhmr_body = $full}
+    $record = [ordered]@{schema = 1}
+    foreach ($name in 'gvhmr_body', 'gemx') {
+        $existing = Get-SavedRoot $name
+        if ($name -eq $key -and $full -ne $defaultGemxRoot -and $full -ne $defaultBodyRoot) { $record[$name] = $full }
+        elseif ($name -ne $key -and $existing) { $record[$name] = $existing }
+    }
     [IO.File]::WriteAllText($locationFile, (ConvertTo-Json -InputObject $record -Compress), (New-Object Text.UTF8Encoding($false)))
-    Set-BodyRoot $full
+}
+
+function Save-BodyRoot([string]$root) {
+    Save-LocationRoot 'gvhmr_body' $root
+    Set-BodyRoot ([IO.Path]::GetFullPath($root).TrimEnd('\'))
+}
+
+function Save-GemxRoot([string]$root) {
+    Save-LocationRoot 'gemx' $root
+    Set-GemxRoot ([IO.Path]::GetFullPath($root).TrimEnd('\'))
 }
 
 function Get-GpuInfo {
@@ -166,8 +188,8 @@ $xaml = @'
           </RadioButton>
           <RadioButton Name="RouteGemx" GroupName="route" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,0,0">
-              <TextBlock Text="GEM-X（暂不启用）" FontWeight="SemiBold"/>
-              <TextBlock Text="占空间大，试用中；等 GVHMR 流程稳定后再评估" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="GEM-X（身体精简版）" FontWeight="SemiBold"/>
+              <TextBlock Text="只需显卡，全部从共享盘安装，约 20 GB" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
         </StackPanel>
@@ -359,6 +381,7 @@ function Set-Progress([double]$value, [string]$stage, [string]$detail) {
 function Set-Step([int]$index, [string]$name) {
     # The member sees where they are in the whole flow, not only the bar.
     $steps = if ($script:updating) { @('检查', '校验程序包', '替换程序文件', '打开') }
+             elseif ($script:route -eq 'gemx') { @('检查', '解压运行环境', '安装视频工具', '准备引擎', '导入模型', '打开') }
              else { @('检查', '复制共享依赖', '下载运行环境', '安装运行环境', '下载模型', '打开') }
     $parts = for ($i = 0; $i -lt $steps.Count; $i++) {
         if ($i -lt $index) { '✓ ' + $steps[$i] } elseif ($i -eq $index) { '● ' + $steps[$i] } else { '○ ' + $steps[$i] }
@@ -389,6 +412,20 @@ function Update-FromLine([string]$line) {
         $phase = [string]$e.phase
         $script:stage = $phase
         $part = if ([double]$e.total -gt 0) { [math]::Min(1.0, [double]$e.current / [double]$e.total) } else { 0 }
+        if ($script:route -eq 'gemx') {
+            # The GEM-X body edition installs everything from the share.
+            $detail = [string]$e.message
+            switch ($phase) {
+                'check'   { Set-Step 0 ''; Set-Progress 2 '检查共享盘和本机' $detail }
+                'install' { Set-Step 1 ''; Set-Progress (3 + 20 * $part) '解压预构建运行环境' $detail }
+                'support' { Set-Step 2 ''; Set-Progress 25 '安装 Blender 与视频工具' $detail }
+                'base'    { Set-Step 3 ''; Set-Progress (35 + 12 * $part) '准备 GEM-X 基础运行时' $detail }
+                'engine'  { Set-Step 3 ''; Set-Progress (47 + 33 * $part) '准备 GEM-X 引擎' $detail }
+                'models'  { Set-Step 4 ''; Set-Progress (80 + 17 * $part) '从共享盘导入模型' $detail }
+                'ready'   { Set-Step 5 ''; Set-Progress 97 '安装完成' '' }
+            }
+            return
+        }
         switch ($phase) {
             'check'   {
                 Set-Step 0 ''
@@ -441,7 +478,8 @@ function Update-Chips {
     $window.ChipGpu.Foreground = if ($gpu) { '#B7C4D4' } else { '#FFCF6B' }
     $driveName = try { [IO.Path]::GetPathRoot($(if ($target) { $target } elseif ($script:bodyRoot) { $script:bodyRoot } else { $env:LOCALAPPDATA })).TrimEnd('\') } catch { '' }
     $window.ChipDisk.Text = ($driveName + ' 可用 ' + $free + ' GiB')
-    $window.ChipDisk.Foreground = if ($free -ge 40) { '#B7C4D4' } else { '#FFCF6B' }
+    $needGb = if ($window.RouteGvhmr.IsChecked) { 40 } else { 25 }
+    $window.ChipDisk.Foreground = if ($free -ge $needGb) { '#B7C4D4' } else { '#FFCF6B' }
     $window.FixButton.Visibility = if ($longPath) { 'Collapsed' } else { 'Visible' }
     return @{Long = $longPath; Gpu = $gpu; Free = $free}
 }
@@ -591,7 +629,7 @@ function Show-Idle([bool]$resetBar) {
     }
     $others = @($old | Where-Object { $_.Path -ne $current })
     $note = if ($selected -eq 'gemx') {
-        'GEM-X 需要 Turing 或更新的 NVIDIA 显卡、R580 以上驱动；首次约 55 GiB 空间。'
+        'GEM-X 需要 Turing 或更新的 NVIDIA 显卡、R580 以上驱动；首次约 25 GB 空间，全部从共享盘安装。'
     } else {
         'GVHMR 首次需要外网下载，约 40 GiB；SMPL-X 由你本人在官网下载，装完后再放入。'
     }
@@ -603,7 +641,7 @@ function Show-Idle([bool]$resetBar) {
         $window.NoteText.Text = $window.NoteText.Text + ' 想重新完整下载：先「清理本机数据 → 只清下载缓存」，再点「继续安装」。'
     }
     # Install location: only before the first GVHMR install.
-    $choose = $selected -eq 'body' -and !$installed -and !$state.Partial.body
+    $choose = !$installed -and !$state.Partial[$selected]
     $window.LocationPanel.Visibility = if ($choose) { 'Visible' } else { 'Collapsed' }
     if ($choose -and !$window.LocationBox.Text) { $window.LocationBox.Text = Get-SuggestedRoot }
     $window.BodyPanel.Visibility = if ($selected -eq 'body' -and $state.NeedsBody) { 'Visible' } else { 'Collapsed' }
@@ -647,6 +685,7 @@ function Import-BodyFile {
 
 function Start-Install([string]$route, [switch]$Update) {
     $script:readyFlag = if ($route -eq 'gemx') { $gemxReady } else { $bodyReady }
+    $script:route = $route
     $script:updating = [bool]$Update
     $script:running = $true
     $window.Bar.Value = 0
@@ -684,9 +723,12 @@ function Start-Install([string]$route, [switch]$Update) {
     $argument = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $launch + '"'
     if ($route -eq 'body') {
         $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $bodyRoot + '" -PrepareOnly'
+        if ($Update) { $argument = $argument.Replace(' -PrepareOnly', ' -RefreshSource') }
+        else { $argument += ' -ConsentRecord "' + $stamp + '"' }
+    } else {
+        $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $gemxLocal + '" -PrepareOnly'
+        $argument += ' -ConsentRecord "' + $stamp + '"'
     }
-    if ($Update) { $argument = $argument.Replace(' -PrepareOnly', ' -RefreshSource') }
-    else { $argument += ' -ConsentRecord "' + $stamp + '"' }
     $argument += ' -EventLog "' + $script:eventFile + '"'
     $script:child = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
         -ArgumentList $argument -WindowStyle Hidden -PassThru `
@@ -1147,17 +1189,21 @@ $window.PrimaryButton.Add_Click({
             # Resume only once the member's own file is in place.
             if (!(Import-BodyFile)) { return }
         }
-        if ($window.LocationPanel.Visibility -eq 'Visible') {
-            $problem = Test-InstallRoot $window.LocationBox.Text
-            if ($problem) {
-                $window.NoteText.Text = $problem
-                [System.Windows.MessageBox]::Show($problem, 'RGBMoCap 安装位置') | Out-Null
-                return
-            }
-            Save-BodyRoot $window.LocationBox.Text
-            $window.LocationPanel.Visibility = 'Collapsed'
-            Add-Log ('安装位置：' + $bodyRoot)
+    } elseif (!$gemxScript -or !(Test-Path -LiteralPath $gemxScript)) {
+        [System.Windows.MessageBox]::Show('共享盘上缺少 GEM-X 安装脚本，请联系维护者。', 'RGBMoCap') | Out-Null
+        return
+    }
+    if ($window.LocationPanel.Visibility -eq 'Visible') {
+        $problem = Test-InstallRoot $window.LocationBox.Text $(if ($route -eq 'gemx') { 25 } else { 40 })
+        if ($problem) {
+            $window.NoteText.Text = $problem
+            [System.Windows.MessageBox]::Show($problem, 'RGBMoCap 安装位置') | Out-Null
+            return
         }
+        if ($route -eq 'gemx') { Save-GemxRoot $window.LocationBox.Text }
+        else { Save-BodyRoot $window.LocationBox.Text }
+        $window.LocationPanel.Visibility = 'Collapsed'
+        Add-Log ('安装位置：' + $(if ($route -eq 'gemx') { $gemxLocal } else { $bodyRoot }))
     }
     Start-Install $route
 })
