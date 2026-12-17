@@ -547,9 +547,9 @@ function Use-PrebuiltRuntime([string]$Desktop, [string]$AppRoot) {
 }
 
 function Install-SupportComponents([string]$Desktop) {
-    # Blender (Maya-compatible FBX), FFmpeg/ffprobe and the motion-correction
-    # module, from the exact pinned archives. Taken from the team share when it
-    # carries them, downloaded otherwise. Never replaces a present component.
+    # FFmpeg/ffprobe and the motion-correction module, from the exact pinned
+    # archives. Taken from the team share when it carries them, downloaded
+    # otherwise. Never replaces a present component.
     $tool = Join-Path $app 'tools/team_support.py'
     $null = Get-PlainItem $tool $false
     $sources = @(
@@ -567,7 +567,7 @@ function Install-SupportComponents([string]$Desktop) {
             } catch { }
         } elseif ($line.Trim()) { Write-Host $line }
     }
-    if ($run.Code -ne 0) { throw "Blender and video tools did not install (exit $($run.Code))." }
+    if ($run.Code -ne 0) { throw "Video tools did not install (exit $($run.Code))." }
 }
 
 function Invoke-AppProcess([string]$Executable, [string]$Arguments, [switch]$Capture, [string]$TempDir) {
@@ -903,8 +903,8 @@ try {
                 throw "install.cmd did not complete (exit $code). Check $app\.setup\logs and rerun the Team launcher."
             }
         }
-        # A prebuilt runtime carries no Blender or FFmpeg; an older prebuilt
-        # install may also lack them. Both are needed to send motion to Maya.
+        # A prebuilt runtime carries no FFmpeg; an older prebuilt install may
+        # also lack it. FFmpeg is needed to send motion to Maya.
         Install-SupportComponents (Get-TeamDesktopRoot)
         $defaultTool = 'tools/prime_offline_body.py'
         $null = Get-PlainItem (Join-Path $app $defaultTool) $false

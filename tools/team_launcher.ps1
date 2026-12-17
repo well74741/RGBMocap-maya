@@ -418,7 +418,7 @@ function Update-FromLine([string]$line) {
             switch ($phase) {
                 'check'   { Set-Step 0 ''; Set-Progress 2 '检查共享盘和本机' $detail }
                 'install' { Set-Step 1 ''; Set-Progress (3 + 20 * $part) '解压预构建运行环境' $detail }
-                'support' { Set-Step 2 ''; Set-Progress 25 '安装 Blender 与视频工具' $detail }
+                'support' { Set-Step 2 ''; Set-Progress 25 '安装视频工具' $detail }
                 'base'    { Set-Step 3 ''; Set-Progress (35 + 12 * $part) '准备 GEM-X 基础运行时' $detail }
                 'engine'  { Set-Step 3 ''; Set-Progress (47 + 33 * $part) '准备 GEM-X 引擎' $detail }
                 'models'  { Set-Step 4 ''; Set-Progress (80 + 17 * $part) '从共享盘导入模型' $detail }
@@ -434,6 +434,7 @@ function Update-FromLine([string]$line) {
             }
             'cache'   { Set-Step 1 ''; Set-Progress (3 + 7 * $part) '从共享盘复制依赖' ([string]$e.message) }
             'install' { Set-Step 2 ''; Set-Progress 10 '下载运行环境' ([string]$e.message) }
+            'support' { Set-Step 3 ''; Set-Progress 60 '安装视频工具' ([string]$e.message) }
             'engine'  { Set-Progress 93 '准备 GEM-X 引擎' '' }
             'models'  { Set-Step 4 ''; Set-Progress (62 + 35 * $part) '下载模型' ([string]$e.message) }
             'update'  {
@@ -511,10 +512,9 @@ function Test-BodyUpdate {
         if (!$bodyReady -or !(Test-Path -LiteralPath $bodyReady)) { return $false }
         $record = Get-Content -LiteralPath $bodyReady -Raw -Encoding UTF8 | ConvertFrom-Json
         if ([string]$record.revision -cne $pin.Groups[1].Value) { return $true }
-        # An install from the first prebuilt release lacks Blender/FFmpeg, which
-        # sending to Maya needs; the update step adds them.
-        return !((Test-Path -LiteralPath (Join-Path $bodyApp 'runtime_character/blender.exe')) -and
-                 (Test-Path -LiteralPath (Join-Path $bodyApp 'tools/bin/ffmpeg.exe')))
+        # An install from the first prebuilt release lacks FFmpeg, which
+        # sending to Maya needs; the update step adds it.
+        return !(Test-Path -LiteralPath (Join-Path $bodyApp 'tools/bin/ffmpeg.exe'))
     } catch { return $false }
 }
 

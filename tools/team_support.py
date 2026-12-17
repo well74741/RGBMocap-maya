@@ -1,10 +1,11 @@
 """Install the pinned support components into an app that has its runtimes.
 
-The prebuilt runtime package carries only the Python runtimes. Blender (used
-for the Maya-compatible FBX), FFmpeg/ffprobe and the motion-correction module
-are staged here with the official support_components.stage(), from the exact
-pinned archives. Archives are taken from a local cache, then from a team share
-cache, and downloaded only when neither has a valid copy.
+The prebuilt runtime package carries only the Python runtimes. FFmpeg/ffprobe
+and the motion-correction module are staged here with the official
+support_components.stage(), from the exact pinned archives. Archives are taken
+from a local cache, then from a team share cache, and downloaded only when
+neither has a valid copy. Blender is not needed: the built-in FBX writer emits
+Maya-compatible files directly.
 
 Usage: python team_support.py <app root> [<share cache dir> ...]
 """
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 from support_components import stage, valid  # noqa: E402
 
-TARGETS = ('runtime_character', 'tools/bin', 'third_party/KimodoMotionCorrection/bin')
+TARGETS = ('tools/bin', 'third_party/KimodoMotionCorrection/bin')
 
 
 def emit(phase, message, current=0, total=0):
@@ -30,15 +31,14 @@ def emit(phase, message, current=0, total=0):
 
 
 def present(app):
-    return ((app / 'runtime_character/blender.exe').is_file() and
-            (app / 'tools/bin/ffmpeg.exe').is_file() and (app / 'tools/bin/ffprobe.exe').is_file() and
+    return ((app / 'tools/bin/ffmpeg.exe').is_file() and (app / 'tools/bin/ffprobe.exe').is_file() and
             any((app / 'third_party/KimodoMotionCorrection/bin').glob('*.pyd')))
 
 
 def seed_cache(cache, lock, sources):
     """Copy each pinned archive from the first source that has a valid copy."""
     cache.mkdir(parents=True, exist_ok=True)
-    for key, name in (('blender', 'blender-4.5.0.zip'), ('ffmpeg', 'ffmpeg-7.1.1.zip')):
+    for key, name in (('ffmpeg', 'ffmpeg-7.1.1.zip'),):
         spec = lock[key]
         target = cache / name
         if valid(target, spec):
@@ -64,12 +64,12 @@ def main(argv):
     lock = json.loads((app / 'installer/git-support-lock.json').read_text(encoding='utf-8'))
     cache = app / '.setup/bootstrap-git/support-downloads'
     seed_cache(cache, lock, sources)
-    offline = all(valid(cache / n, lock[k]) for k, n in (('blender', 'blender-4.5.0.zip'), ('ffmpeg', 'ffmpeg-7.1.1.zip')))
-    emit('support', '安装 Blender 与视频工具')
+    offline = valid(cache / 'ffmpeg-7.1.1.zip', lock['ffmpeg'])
+    emit('support', '安装视频工具')
     work = app / '.setup' / ('support-' + uuid.uuid4().hex[:8])
     work.mkdir(parents=True)
     try:
-        stage(work, cache, lock, offline=offline)
+        stage(work, cache, lock, offline=offline, character=False)
         for rel in TARGETS:
             source = work / rel
             target = app / rel
@@ -81,7 +81,7 @@ def main(argv):
         shutil.rmtree(work, ignore_errors=True)
     if not present(app):
         raise SystemExit('Support components did not install completely.')
-    emit('support', 'Blender 与视频工具已就位', 1, 1)
+    emit('support', '视频工具已就位', 1, 1)
     print('Support components installed.')
     return 0
 

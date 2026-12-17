@@ -146,7 +146,7 @@ class SourceExportDialog(QDialog):
         self.fbx_rest_label = QLabel('静止姿势')
         form.addRow(self.fbx_rest_label, self.fbx_rest_pose)
         self.fbx_compatibility=QCheckBox('FBX 兼容模式 (Maya)')
-        self.fbx_compatibility.setToolTip('使用随附的 Blender 运行环境写入适用于 Maya 和 Blender 的 FBX。取消勾选时使用原有的 FBX 导出器。')
+        self.fbx_compatibility.setToolTip('写入适用于 Maya 和 Blender 的 FBX（内置写入器直接输出，无需 Blender）。取消勾选时使用原有的 FBX 导出器。')
         layout.addWidget(self.fbx_compatibility)
         self.whole_scene=QCheckBox('MAMMA 完整场景：身体网格和所有相机');layout.addWidget(self.whole_scene)
         self.whole_scene.setToolTip('导出勾选的人物、精确的动画表面、参考骨骼以及所有已标定的相机及其视频。保留原始时间轴。网格缓存可能占用较多空间。')

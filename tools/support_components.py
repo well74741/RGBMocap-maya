@@ -41,13 +41,14 @@ def extract(archive_path,root,destination,select):
             count+=1
     if not count:raise ValueError('Support archive contained no expected files')
 
-def stage(destination,cache,lock,*,offline=False):
+def stage(destination,cache,lock,*,offline=False,character=True):
     native=ROOT/lock['correction']['path']
     if not valid(native,lock['correction']):raise ValueError('Prebuilt motion correction module is missing or has the wrong hash: '+str(native))
-    blender=download(cache,'blender-4.5.0',lock['blender'],offline=offline)
+    if character:
+        blender=download(cache,'blender-4.5.0',lock['blender'],offline=offline)
+        out=destination/'runtime_character'; extract(blender,lock['blender']['archive_root'],out,lambda parts:bool(parts))
+        if not (out/'blender.exe').is_file():raise ValueError('Blender executable missing in archive')
     ffmpeg=download(cache,'ffmpeg-7.1.1',lock['ffmpeg'],offline=offline)
-    out=destination/'runtime_character'; extract(blender,lock['blender']['archive_root'],out,lambda parts:bool(parts))
-    if not (out/'blender.exe').is_file():raise ValueError('Blender executable missing in archive')
     ffroot=destination/'ffmpeg-stage'; extract(ffmpeg,lock['ffmpeg']['archive_root'],ffroot,lambda p:bool(p) and (p[-1] in ('ffmpeg.exe','ffprobe.exe') or p[-1].lower() in ('license','license.txt','copying','readme.txt')))
     binout=destination/'tools/bin';binout.mkdir(parents=True)
     for name in ('ffmpeg.exe','ffprobe.exe'):

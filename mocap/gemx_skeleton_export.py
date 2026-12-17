@@ -14,7 +14,7 @@ from .motion_tools import selected_export
 from .source_bvh import continuous_angles, write_channels
 
 
-def write(path, row, source, destinations, fmt, progress, *, ue5_target=None, ue5_skin=None, emit=None):
+def write(path, row, source, destinations, fmt, progress, *, ue5_target=None, ue5_skin=None, emit=None, compatible=False):
     project = Path(row['project']).resolve()
     source = source.resolve()
     kind = row['kind']
@@ -91,7 +91,7 @@ def write(path, row, source, destinations, fmt, progress, *, ue5_target=None, ue
         tips = np.einsum('nji,nj->ni', display, directions)
         write_fbx(path, names, parents, rest, display, display, tips, frames, FPS,
                   transform=transform, progress=progress, rig_name=row.get('rig_name', 'SourceAnimation'),
-                  prepend_tpose=prepend, expected_bones=JOINT_COUNT, rest_pose=row.get('fbx_rest_pose'))
+                  prepend_tpose=prepend, expected_bones=JOINT_COUNT, rest_pose=row.get('fbx_rest_pose'), compatible=compatible)
     else:
         parent = parents[1:]
         positions = frames[:, :, :3, 3]
