@@ -805,7 +805,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         character=self.selected_character()
         self.export_action.setText('导出角色…' if character else '导出…')
         self.export_action.setEnabled(not self.busy and (bool(character.get('takes')) and not character.get('needs_retarget') if character else self.source_export_available()))
-        maya_supported = tool.key not in ('gemx', 'vidihand2') and not character
+        maya_supported = tool.key != 'vidihand2' and not character
         can_send_maya = not self.busy and not self.contact_saving and maya_supported and self.source_export_available()
         self.send_maya_button.setEnabled(can_send_maya)
         self.send_maya_action.setEnabled(can_send_maya)
