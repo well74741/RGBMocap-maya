@@ -412,7 +412,7 @@ function Update-FromLine([string]$line) {
         $phase = [string]$e.phase
         $script:stage = $phase
         $part = if ([double]$e.total -gt 0) { [math]::Min(1.0, [double]$e.current / [double]$e.total) } else { 0 }
-        if ($script:route -eq 'gemx' -and $phase -ne 'update') {
+        if ($script:route -eq 'gemx' -and !$script:updating) {
             # The GEM-X body edition installs everything from the share.
             $detail = [string]$e.message
             switch ($phase) {

@@ -283,7 +283,7 @@ function Update-ApprovedSource {
             $moved.Add($name)
             Write-Stamp $pair[0] $pair[1]
         }
-        Write-TeamEvent 'update' '完成' 4 4
+        Write-TeamEvent 'update' '恢复视频工具' 3 4
         Write-Host 'Updated the program files to the approved release.'
     } catch {
         for ($index = $moved.Count - 1; $index -ge 0; $index--) {
@@ -873,6 +873,14 @@ try {
         if (!(Get-PlainItem $app $true -Optional)) { throw 'Nothing is installed here to update.' }
         Write-TeamEvent 'update' '检查已安装版本' 0 4
         Update-ApprovedSource
+        # The new tools/ and third_party/ folders replace the old ones, which
+        # held FFmpeg and the motion-correction module; put them back.
+        $tempDir = Join-Path $LocalRoot 'tmp'
+        $null = [IO.Directory]::CreateDirectory($tempDir)
+        $python = Join-Path $app 'runtime/python.exe'
+        $null = Get-PlainItem $python $false
+        Install-SupportComponents $desktop
+        Write-TeamEvent 'update' '完成' 4 4
         exit 0
     }
     if (!(Get-PlainItem $app $true -Optional)) { Install-ApprovedSource }
