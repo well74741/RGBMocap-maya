@@ -480,11 +480,11 @@ function Use-PrebuiltRuntime([string]$Desktop, [string]$AppRoot) {
 }
 
 function Install-SupportComponents([string]$Desktop) {
-    # Blender (Maya-compatible FBX), FFmpeg/ffprobe and the motion-correction
-    # module, from the exact pinned archives in the share caches.
+    # FFmpeg/ffprobe and the motion-correction module, from the exact pinned
+    # archives in the share caches.
     $tool = Join-Path $app 'tools/team_support.py'
     $null = Get-PlainItem $tool $false
-    Write-TeamEvent 'support' '安装 Blender 与视频工具' 0 0
+    Write-TeamEvent 'support' '安装视频工具' 0 0
     $sources = @(
         [IO.Path]::Combine($Desktop, 'payload', 'support-cache'),
         [IO.Path]::Combine($distribution, 'gemx-payload', 'runtime-cache', 'support')
@@ -500,7 +500,7 @@ function Install-SupportComponents([string]$Desktop) {
             } catch { }
         } elseif ($line.Trim()) { Write-Host $line }
     }
-    if ($run.Code -ne 0) { throw "Blender and video tools did not install (exit $($run.Code)). $($run.Err.Trim())" }
+    if ($run.Code -ne 0) { throw "Video tools did not install (exit $($run.Code)). $($run.Err.Trim())" }
 }
 
 function Install-GemxBaseRuntime([string]$Desktop, [string]$AppRoot) {
@@ -800,7 +800,7 @@ try {
                 throw 'The team share has no usable prebuilt runtime (payload/body-runtime.zip). This entry installs only from the share; ask the maintainer to republish it.'
             }
         }
-        # 2. Blender (Maya-compatible FBX), FFmpeg and the correction module.
+        # 2. FFmpeg and the motion-correction module.
         Install-SupportComponents $desktop
 
         # 3. trimmed ExMR base and the prebuilt engine. The check is the app's own.
