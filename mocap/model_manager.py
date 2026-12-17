@@ -12,7 +12,10 @@ from .paths import HOME, MODELS, ROOT, UPSTREAM
 from .storage import atomic_json
 
 
-def workflow_catalog(*, body_only=False):
+def workflow_catalog(*, body_only=False, gemx_only=False):
+    if gemx_only:
+        stages = (*MOTION_TOOLS['gemx'].stages(), 'gemx_assets')
+        return {'gemx': {key for stage in stages for key in STAGE_REQUIREMENTS.get(stage, ())}}
     if body_only:
         from .rife_video import MODEL_KEY
         stages = (*MOTION_TOOLS['gvhmr'].stages(), 'people')

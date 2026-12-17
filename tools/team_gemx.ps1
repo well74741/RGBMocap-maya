@@ -1,6 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly, [string]$ConsentRecord, [string]$EventLog)
+param([string]$DistributionRoot, [string]$LocalRoot, [switch]$PrepareOnly, [string]$ConsentRecord, [string]$EventLog,
+      [switch]$RefreshSource)
 $ErrorActionPreference = 'Stop'
 $script:entryPath = $PSCommandPath
 if ([Console]::IsOutputRedirected) { try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { } }
@@ -81,13 +82,16 @@ function Write-NewJson([string]$Path, $Value) {
     } finally { [IO.File]::Delete($temp) }
 }
 
-function Test-Stamp([string]$Path, [string]$Kind) {
+function Test-Stamp([string]$Path, [string]$Kind, [switch]$AnyRelease) {
+    # -AnyRelease accepts a record from an earlier approved program package;
+    # only the in-place program update uses it.
     $item = Get-PlainItem $Path $false -Optional
     if (!$item) { return $false }
     if ($item.Length -gt 4096) { throw "Invalid Team GEM-X record: $Path" }
     $record = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($record.schema -isnot [int] -or $record.schema -ne 1 -or $record.kind -cne $Kind -or
-        $record.operator_sid -cne $operatorSid -or $record.source_sha256 -ine $approvedSourceSha256) {
+        $record.operator_sid -cne $operatorSid -or [string]$record.source_sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        (!$AnyRelease -and $record.source_sha256 -ine $approvedSourceSha256)) {
         throw "Team GEM-X record does not match this operator and approved release: $Path. Existing app and data were preserved."
     }
     return $true
@@ -212,6 +216,94 @@ function Install-ApprovedSource {
     } finally {
         $zip.Dispose()
         if ($stage) { [IO.Directory]::Delete($stage, $true) }
+    }
+}
+
+function Update-ApprovedSource {
+    # Replace the program files of a finished install with the approved
+    # package. Runtimes, models, settings, projects and .setup stay; a release
+    # that changes the runtime pins is refused so the working version stays.
+    $records = @(@($owner, 'team-gemx-owner'), @($terms, 'team-gemx-terms'), @($ready, 'team-gemx-ready'))
+    foreach ($pair in $records) {
+        if (!(Test-Stamp $pair[0] $pair[1] -AnyRelease)) { throw 'This install is not finished; it cannot be updated in place.' }
+    }
+    $current = (Get-Content -LiteralPath $ready -Raw -Encoding UTF8 | ConvertFrom-Json).source_sha256
+    if ($current -ieq $approvedSourceSha256) {
+        Write-Host 'Already on the approved release.'
+        return
+    }
+    $zipPath = Join-Path $desktop 'payload/body-source.zip'
+    $null = Get-PlainItem $zipPath $false
+    Write-TeamEvent 'update' '校验程序包' 0 4
+    $zip = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $stage = $null
+    $backup = $null
+    $moved = New-Object System.Collections.Generic.List[string]
+    $move = {
+        param([string]$From, [string]$To)
+        if ([IO.Directory]::Exists($From)) { [IO.Directory]::Move($From, $To) } else { [IO.File]::Move($From, $To) }
+    }
+    try {
+        if ($zip.Length -gt 2GB -or (Get-FileHash -InputStream $zip -Algorithm SHA256).Hash -ine $approvedSourceSha256) {
+            throw 'The program package on the share does not match the approved SHA-256. Nothing was changed.'
+        }
+        $zip.Position = 0
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $LocalRoot ('.u' + [Guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
+        Write-TeamEvent 'update' '解压新版本' 1 4
+        Expand-ApprovedSource $zip $stage
+        $staged = Join-Path $stage 'RGBMoCap'
+        $null = Get-GemxModelPins $staged
+        foreach ($rel in 'installer/runtime-lock.json', 'mocap/runtime_registry.py', 'installer/git-support-lock.json',
+                         'installer/external-assets.json', 'installer/gemx-runtime-lock.json') {
+            $old = Join-Path $app $rel
+            $new = Join-Path $staged $rel
+            if (!(Test-Path -LiteralPath $old) -or (Get-FileHash -LiteralPath $old).Hash -cne (Get-FileHash -LiteralPath $new).Hash) {
+                throw "This release changes the runtime ($rel). Keep using the installed version, or reinstall it from the launcher."
+            }
+        }
+        Write-TeamEvent 'update' '替换程序文件' 2 4
+        $backup = Join-Path $LocalRoot ('.b' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        $null = [IO.Directory]::CreateDirectory($backup)
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($staged)) {
+            $name = [IO.Path]::GetFileName($entry)
+            if ($name -like '.rgbmocap-team*') { continue }
+            $live = Join-Path $app $name
+            if ([IO.Directory]::Exists($live) -or [IO.File]::Exists($live)) {
+                $null = Get-PlainItem $live ([IO.Directory]::Exists($live))
+                & $move $live (Join-Path $backup $name)
+            }
+            $moved.Add($name)
+            & $move $entry $live
+        }
+        # Write-Stamp never overwrites; the old records go to the backup first
+        # and come back with everything else if writing the new ones fails.
+        foreach ($pair in $records) {
+            $name = [IO.Path]::GetFileName($pair[0])
+            [IO.File]::Move($pair[0], (Join-Path $backup $name))
+            $moved.Add($name)
+            Write-Stamp $pair[0] $pair[1]
+        }
+        Write-TeamEvent 'update' '完成' 4 4
+        Write-Host 'Updated the program files to the approved release.'
+    } catch {
+        for ($index = $moved.Count - 1; $index -ge 0; $index--) {
+            $name = $moved[$index]
+            $live = Join-Path $app $name
+            $saved = if ($backup) { Join-Path $backup $name } else { '' }
+            try {
+                if ([IO.Directory]::Exists($live)) { [IO.Directory]::Delete($live, $true) }
+                elseif ([IO.File]::Exists($live)) { [IO.File]::Delete($live) }
+                if ($saved -and ([IO.Directory]::Exists($saved) -or [IO.File]::Exists($saved))) { & $move $saved $live }
+            } catch { Write-Warning ('Could not restore ' + $name + ': ' + $_.Exception.Message) }
+        }
+        throw
+    } finally {
+        $zip.Dispose()
+        foreach ($folder in @($stage, $backup)) {
+            if ($folder -and [IO.Directory]::Exists($folder)) {
+                try { [IO.Directory]::Delete($folder, $true) } catch { Write-Warning ('Leftover folder: ' + $folder) }
+            }
+        }
     }
 }
 
@@ -775,10 +867,16 @@ try {
 
     $app = Join-Path $LocalRoot 'app'
     $owner = Join-Path $app '.rgbmocap-team-gemx-owner.json'
-    if (!(Get-PlainItem $app $true -Optional)) { Install-ApprovedSource }
-    if (!(Test-Stamp $owner 'team-gemx-owner')) { throw "Not a Team GEM-X-managed app: $app. Existing files were preserved." }
     $terms = Join-Path $app '.rgbmocap-team-gemx-terms.json'
     $ready = Join-Path $app '.rgbmocap-team-gemx-ready.json'
+    if ($RefreshSource) {
+        if (!(Get-PlainItem $app $true -Optional)) { throw 'Nothing is installed here to update.' }
+        Write-TeamEvent 'update' '检查已安装版本' 0 4
+        Update-ApprovedSource
+        exit 0
+    }
+    if (!(Get-PlainItem $app $true -Optional)) { Install-ApprovedSource }
+    if (!(Test-Stamp $owner 'team-gemx-owner')) { throw "Not a Team GEM-X-managed app: $app. Existing files were preserved." }
     $tempDir = Join-Path $LocalRoot 'tmp'
     $null = Get-PlainItem $tempDir $true -Optional
     $null = [IO.Directory]::CreateDirectory($tempDir)

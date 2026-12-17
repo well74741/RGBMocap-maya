@@ -550,18 +550,25 @@ def build_workspace(w):
     content_layout.setSpacing(10)
     selector = group('AI 动捕模型', content_layout)
     w.model_choice = QComboBox()
+    gemx_only = getattr(w, 'gemx_only', False)
     w.model_choice.setToolTip(tooltip_text('此版本只支持 GVHMR 身体动捕。' if w.body_only else
+                                           '此版本使用 GEM-X 身体动捕。' if gemx_only else
                                            '选择用于生成动作的 AI 模型。打开「模型指南」查看对比。'))
     if w.body_only:
         edition = WrappedLabel('gvhmr-body 版 · 仅 GVHMR 身体动捕')
         edition.setObjectName('muted')
         selector.addWidget(edition)
-    tools = (MOTION_TOOLS['gvhmr'],) if w.body_only else MOTION_TOOLS.values()
+    elif gemx_only:
+        edition = WrappedLabel('gemx-body 版 · GEM-X 身体动捕')
+        edition.setObjectName('muted')
+        selector.addWidget(edition)
+    tools = ((MOTION_TOOLS['gvhmr'],) if w.body_only else (MOTION_TOOLS['gemx'],) if gemx_only
+             else MOTION_TOOLS.values())
     for tool in tools:
         w.model_choice.addItem(tool.label, tool.key)
     from .local_choices import start_model
-    w.model_choice.setCurrentIndex(w.model_choice.findData(start_model(body_only=w.body_only)))
-    if not w.body_only:
+    w.model_choice.setCurrentIndex(w.model_choice.findData(start_model(body_only=w.body_only, gemx_only=gemx_only)))
+    if not w.body_only and not gemx_only:
         w.model_choice.setItemData(w.model_choice.findData('gvhmr'), tooltip_text('GVHMR：身体跟踪，可选手脚细化。原项目的主观测试中，后空翻等特殊动作有时表现更好。'), Qt.ToolTipRole)
     selector.addWidget(w.model_choice)
     w.htd_refine = QCheckBox('HTD 身体细化')
@@ -597,10 +604,10 @@ def build_workspace(w):
     w.model_help.clicked.connect(w.show_model_guide)
     model_help_row.addWidget(w.model_help)
     selector.addLayout(model_help_row)
-    if w.body_only:w.model_help.hide()
+    if w.body_only or gemx_only:w.model_help.hide()
     w.htd_refine.toggled.connect(w.refinement_changed)
     w.footmr_refine.toggled.connect(w.refinement_changed)
-    setup = group('GVHMR 模型文件', content_layout)
+    setup = group(('GEM-X' if gemx_only else 'GVHMR') + ' 模型文件', content_layout)
     w.models_group = setup.parentWidget()
     w.readiness = WrappedLabel()
     w.readiness.setObjectName('muted')

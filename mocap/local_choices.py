@@ -66,9 +66,10 @@ def runtime_ready(model):
     return True
 
 
-def start_model(*, body_only=False):
+def start_model(*, body_only=False, gemx_only=False):
     """Use the installation's fixed model or the last available model selected in full."""
     if body_only:return 'gvhmr'
+    if gemx_only:return 'gemx'
     from .motion_tools import MOTION_TOOLS
     model = saved(MODEL)
     tool = MOTION_TOOLS.get(model) if isinstance(model, str) else None

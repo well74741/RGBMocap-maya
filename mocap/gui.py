@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 
 from .models import MODELS_LIST, import_body_model, missing, ready
 from .paths import ROOT, PROJECTS, worker_command
-from .install_profile import GVHMR_BODY, installed_profile
+from .install_profile import GEMX_BODY, GVHMR_BODY, installed_profile
 from .project_workspace import BODY_RESULTS, require_body_project
 from .video import select_preview
 from .viewer import VideoView, MotionView
@@ -161,9 +161,10 @@ class ModelsDialog(QDialog):
         from .model_manager import model_consumers, workflow_catalog, workflow_name
         self.window = window
         self.body_only = getattr(window, 'body_only', False)
-        self.catalog = workflow_catalog(body_only=self.body_only)
+        self.gemx_only = getattr(window, 'gemx_only', False)
+        self.catalog = workflow_catalog(body_only=self.body_only, gemx_only=self.gemx_only)
         self.consumers = model_consumers(self.catalog)
-        self.setWindowTitle('模型管理器 | gvhmr-body' if self.body_only else '模型管理器')
+        self.setWindowTitle('模型管理器 | gvhmr-body' if self.body_only else '模型管理器 | gemx-body' if self.gemx_only else '模型管理器')
         self.resize(1130, min(645, max(420, self.screen().availableGeometry().height() - 80)))
         layout = QVBoxLayout(self)
         self.tab_bar = QTabBar()
@@ -343,7 +344,7 @@ class ModelsDialog(QDialog):
         all_files = []
         rows = []
         for model in installed_models():
-            if self.body_only and not self.consumers[model.key]:
+            if (self.body_only or self.gemx_only) and not self.consumers[model.key]:
                 continue
             files = self.inspect_model_files(model)
             all_files.extend(files)
@@ -622,6 +623,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
     def __init__(self, video: Path | None = None):
         super().__init__()
         self.body_only = installed_profile() == GVHMR_BODY
+        self.gemx_only = installed_profile() == GEMX_BODY
         self.set_workspace_title()
         self.setMinimumSize(1100, 700)
         available = self.screen().availableGeometry()
@@ -715,7 +717,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
             self.load_video(video)
 
     def set_workspace_title(self, name='动作工作台'):
-        edition = ' | gvhmr-body' if self.body_only else ''
+        edition = ' | gvhmr-body' if self.body_only else ' | gemx-body' if self.gemx_only else ''
         self.setWindowTitle(f'RGB MoCap{edition} | {name}')
 
     def gvhmr_refinements(self):
@@ -726,7 +728,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
     @read_only_checks
     def update_readiness(self):
         self.export_preview_action.setEnabled(self.preview_export_available())
-        self.track_face.setEnabled(not self.body_only and not self.busy and not self.contact_saving)
+        self.track_face.setEnabled(not self.body_only and not self.gemx_only and not self.busy and not self.contact_saving)
         cache = getattr(self, '_face_playback', None)
         self.update_neutral_face_controls(cache.archive if cache else None)
         if getattr(self,'_readiness_depth',0):
@@ -836,7 +838,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
         self.sync_prompthmr_controls()
         self.sync_gemx_controls()
         self.sync_first_person_controls()
-        if self.body_only:
+        if self.body_only or self.gemx_only:
             self.track_face.hide()
             self.face_overlay.hide()
         for control in (*self.clip_edit_controls, self.reset_trim_button):
@@ -1693,7 +1695,7 @@ class MainWindow(MayaConnectWorkspace,FirstPersonWorkspace,PreviewExportWorkspac
 
     def remember_model_pick(self,index):
         # Code changes the selector with signals blocked, so this is a user pick; skip it if select_model refused it.
-        if getattr(self, 'body_only', False):return
+        if getattr(self, 'body_only', False) or getattr(self, 'gemx_only', False):return
         model=self.model_choice.itemData(index)
         if model!=self.model_choice.currentData():return
         from .local_choices import remember_model

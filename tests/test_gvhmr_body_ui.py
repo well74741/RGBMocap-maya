@@ -186,5 +186,53 @@ class BodyEditionTest(unittest.TestCase):
         self.assertEqual((current/'project.json').read_bytes(), original)
 
 
+class GemxEditionTest(unittest.TestCase):
+    """A Team GEM-X install opens as the GEM-X edition: only GEM-X, GEM-X default."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for override in (patch.object(paths, 'ROOT', self.root), patch.object(paths, 'HOME', self.root / 'data'),
+                         patch('mocap.gui.PROJECTS', self.root / 'projects')):
+            override.start()
+            self.addCleanup(override.stop)
+        resource_safety.update({'motion_model': 'flowhmr', 'default_settings': None})
+
+    def test_owner_record_marks_gemx_even_with_stale_body_receipt(self):
+        (self.root / 'SETUP_RECEIPT.json').write_text(json.dumps({'profile': GVHMR_BODY}), encoding='utf-8-sig')
+        self.assertEqual(installed_profile(), GVHMR_BODY)
+        (self.root / '.rgbmocap-team-gemx-owner.json').write_text('{"kind":"team-gemx-owner"}', encoding='utf-8')
+        self.assertEqual(installed_profile(), 'gemx-body')
+        (self.root / 'SETUP_RECEIPT.json').write_text(json.dumps({'profile': 'gemx-body'}), encoding='utf-8')
+        (self.root / '.rgbmocap-team-gemx-owner.json').unlink()
+        self.assertEqual(installed_profile(), 'gemx-body')
+
+    def test_gemx_edition_selects_gemx_only_and_does_not_hide_the_models(self):
+        (self.root / 'SETUP_RECEIPT.json').write_text(json.dumps({'profile': 'gemx-body'}), encoding='utf-8-sig')
+        from mocap.model_manager import workflow_catalog
+        from mocap.local_choices import start_model
+        self.assertEqual(start_model(gemx_only=True), 'gemx')
+        self.assertEqual(list(workflow_catalog(gemx_only=True)), ['gemx'])
+        window = MainWindow()
+        def close():
+            window.close()
+            window.deleteLater()
+            APP.processEvents()
+        self.addCleanup(close)
+        self.assertTrue(window.gemx_only)
+        self.assertFalse(window.body_only)
+        choices = [window.model_choice.itemData(i) for i in range(window.model_choice.count())]
+        self.assertEqual(choices, ['gemx'])
+        self.assertEqual(window.model_choice.currentData(), 'gemx')
+        self.assertIn('gemx-body', window.windowTitle())
+        self.assertEqual(window.models_group.title(), 'GEM-X 模型文件')
+        self.assertTrue(window.track_face.isHidden())
+        dialog = ModelsDialog(window)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(list(dialog.catalog), ['gemx'])
+        self.assertIn('gemx-body', dialog.windowTitle())
+
+
 if __name__ == '__main__':
     unittest.main()

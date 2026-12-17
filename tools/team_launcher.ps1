@@ -412,7 +412,7 @@ function Update-FromLine([string]$line) {
         $phase = [string]$e.phase
         $script:stage = $phase
         $part = if ([double]$e.total -gt 0) { [math]::Min(1.0, [double]$e.current / [double]$e.total) } else { 0 }
-        if ($script:route -eq 'gemx') {
+        if ($script:route -eq 'gemx' -and $phase -ne 'update') {
             # The GEM-X body edition installs everything from the share.
             $detail = [string]$e.message
             switch ($phase) {
@@ -518,6 +518,19 @@ function Test-BodyUpdate {
     } catch { return $false }
 }
 
+function Test-GemxUpdate {
+    # True when the share approves a different GEM-X program package than the
+    # one this finished install was stamped with.
+    if ($script:skipUpdate) { return $false }
+    try {
+        if (!$gemxScript -or !(Test-Path -LiteralPath $gemxReady)) { return $false }
+        $pin = [regex]::Match([IO.File]::ReadAllText($gemxScript), '(?m)^\$approvedSourceSha256 = ''([0-9a-fA-F]{64})''')
+        if (!$pin.Success) { return $false }
+        $record = Get-Content -LiteralPath $gemxReady -Raw -Encoding UTF8 | ConvertFrom-Json
+        return ([string]$record.source_sha256 -ine $pin.Groups[1].Value)
+    } catch { return $false }
+}
+
 function Get-LocalRoots {
     # Roots that hold an install; a lone lock file is not worth a hint.
     # Sizes are measured inside the cleanup panel.
@@ -603,7 +616,7 @@ function Show-Idle([bool]$resetBar) {
         $window.ConsentBox.Visibility = 'Visible'
     }
     $window.PrimaryButton.IsEnabled = $true
-    if ($selected -eq 'body' -and $state.Body -and (Test-BodyUpdate)) {
+    if (($selected -eq 'body' -and $state.Body -and (Test-BodyUpdate)) -or ($selected -eq 'gemx' -and $state.Gemx -and (Test-GemxUpdate))) {
         $window.PrimaryButton.Content = '更新并打开'
         $window.StageText.Text = '共享盘有新版本'
         $window.DetailText.Text = '点「更新并打开」：只替换程序文件，约 1 分钟，不重新下载运行环境和模型。'
@@ -726,8 +739,9 @@ function Start-Install([string]$route, [switch]$Update) {
         if ($Update) { $argument = $argument.Replace(' -PrepareOnly', ' -RefreshSource') }
         else { $argument += ' -ConsentRecord "' + $stamp + '"' }
     } else {
-        $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $gemxLocal + '" -PrepareOnly'
-        $argument += ' -ConsentRecord "' + $stamp + '"'
+        $argument += ' -DistributionRoot "' + $share.TrimEnd('\') + '" -LocalRoot "' + $gemxLocal + '"'
+        if ($Update) { $argument += ' -RefreshSource' }
+        else { $argument += ' -PrepareOnly -ConsentRecord "' + $stamp + '"' }
     }
     $argument += ' -EventLog "' + $script:eventFile + '"'
     $script:child = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') `
@@ -782,7 +796,7 @@ function Start-Install([string]$route, [switch]$Update) {
             $script:skipUpdate = $true
             if ($code -eq 0) {
                 Set-Progress 100 '已更新到最新版' '正在打开 RGBMoCap'
-                Open-Installed 'body'
+                Open-Installed $script:route
             } else {
                 Set-Progress 100 '这次没有更新' '当前版本照常可用，点「打开 RGBMoCap」先用着；原因在下面的日志里。'
                 $window.PrimaryButton.Content = '打开 RGBMoCap'
@@ -1164,6 +1178,7 @@ $window.PrimaryButton.Add_Click({
     if ($route -eq 'body' -and !$state.Body -and $state.Legacy) { Open-Installed 'legacy'; return }
     $installed = if ($route -eq 'gemx') { $state.Gemx } else { $state.Body }
     if ($installed -and $route -eq 'body' -and (Test-BodyUpdate)) { Start-Install 'body' -Update; return }
+    if ($installed -and $route -eq 'gemx' -and (Test-GemxUpdate)) { Start-Install 'gemx' -Update; return }
     if ($installed) { Open-Installed $route; return }
     $chips = Update-Chips
     if ($route -eq 'gemx' -and !$chips.Gpu) {
