@@ -189,7 +189,7 @@ $xaml = @'
           <RadioButton Name="RouteGemx" GroupName="route" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,0,0">
               <TextBlock Text="GEM-X（身体精简版）" FontWeight="SemiBold"/>
-              <TextBlock Text="只需显卡，全部从共享盘安装，约 20 GB" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="全部从共享盘安装，约 21 GB，首次约 5 分钟" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
         </StackPanel>
@@ -579,7 +579,7 @@ function Show-Idle([bool]$resetBar) {
     if ($installed) {
         $window.PrimaryButton.Content = '打开 RGBMoCap'
         $window.StageText.Text = '已安装，可以直接打开'
-        $window.DetailText.Text = '装好之后展开上面的「发送到 Maya」，照着五步就能接到角色上。'
+        $window.DetailText.Text = '装好之后展开上面的「发送到 Maya」，照着 4 步就能接到角色上。'
         $window.ConsentBox.Visibility = 'Collapsed'
     } elseif ($selected -eq 'body' -and $state.NeedsBody) {
         $window.PrimaryButton.Content = '继续安装'
@@ -801,7 +801,7 @@ function Start-Install([string]$route, [switch]$Update) {
             Set-Progress 100 '安装完成' '正在打开 RGBMoCap'
             Show-Idle $false
             $window.StageText.Text = '安装完成'
-            $window.DetailText.Text = '展开上面的「发送到 Maya」，照着五步就能接到角色上。'
+            $window.DetailText.Text = '展开上面的「发送到 Maya」，照着 4 步就能接到角色上。'
             $window.ConsentBox.Visibility = 'Collapsed'
             $window.PrimaryButton.Content = '打开 RGBMoCap'
         } else {
