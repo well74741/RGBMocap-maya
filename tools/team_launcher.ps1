@@ -180,16 +180,16 @@ $xaml = @'
       <StackPanel>
         <TextBlock Text="选择要使用的能力" FontSize="12" Foreground="#7F8EA3" Margin="2,0,0,8"/>
         <StackPanel Orientation="Horizontal">
-          <RadioButton Name="RouteGvhmr" GroupName="route" IsChecked="True" Foreground="#E6EDF5" FontSize="13">
+          <RadioButton Name="RouteGemx" GroupName="route" IsChecked="True" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,26,0">
-              <TextBlock Text="GVHMR（推荐）" FontWeight="SemiBold"/>
-              <TextBlock Text="体积小，效果稳定；运行环境和模型自动下载" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="GEM-X（推荐，身体精简版）" FontWeight="SemiBold"/>
+              <TextBlock Text="全部从共享盘安装，不用联网和 SMPL-X，约 21 GB，首次约 5 分钟" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
-          <RadioButton Name="RouteGemx" GroupName="route" Foreground="#E6EDF5" FontSize="13">
+          <RadioButton Name="RouteGvhmr" GroupName="route" Foreground="#E6EDF5" FontSize="13">
             <StackPanel Margin="4,0,0,0">
-              <TextBlock Text="GEM-X（身体精简版）" FontWeight="SemiBold"/>
-              <TextBlock Text="全部从共享盘安装，约 21 GB，首次约 5 分钟" FontSize="11" Foreground="#7F8EA3"/>
+              <TextBlock Text="GVHMR（身体精简版）" FontWeight="SemiBold"/>
+              <TextBlock Text="首次需要外网下载并自备 SMPL-X，约 40 GB" FontSize="11" Foreground="#7F8EA3"/>
             </StackPanel>
           </RadioButton>
         </StackPanel>
@@ -1210,6 +1210,7 @@ $window.PrimaryButton.Add_Click({
 
 $initial = Get-State
 if (!$initial.Gemx -and $initial.Body) { $window.RouteGvhmr.IsChecked = $true }
+elseif (!$initial.Gemx -and !$initial.Body -and !(Get-GpuInfo)) { $window.RouteGvhmr.IsChecked = $true }
 $state = Update-Chips
 Show-Idle $true
 
