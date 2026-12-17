@@ -118,6 +118,10 @@ class _DragCard(QFrame):
                       '<br><span style="color:#9FB0C5">Maya 会打开「RGBMoCap · Maya Connect」接收面板</span>')
         text.setWordWrap(True)
         layout.addWidget(text, 1)
+        # The child labels would otherwise take the press and the moves, so a
+        # drag started anywhere except the card's own margins never reached it.
+        for child in (icon, text):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._press = None
 
     def mousePressEvent(self, event):
@@ -133,6 +137,8 @@ class _DragCard(QFrame):
 
     def mouseMoveEvent(self, event):
         if self._press is None or not (event.buttons() & Qt.LeftButton):
+            return
+        if not self.isEnabled():
             return
         if (event.position().toPoint() - self._press).manhattanLength() < QApplication.startDragDistance():
             return
